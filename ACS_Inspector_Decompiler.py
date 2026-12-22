@@ -96573,11 +96573,11 @@ L_000010:
     assert switch_info.dispatch_offset == 0x105
     assert switch_info.end_offset == 0x170
 
-    # Real ACC no-source regression: Cannongun.o routes a switch-case exit
+    # Real ACC no-source regression: a test object routes a switch-case exit
     # through the GOTO trampoline immediately after its CASEGOTOSORTED table.
     # The case-body GOTO is a local switch exit, while the table-skip GOTO
     # preserves the outer IF / ELSE-IF branch destination.
-    cannongun_object_bytes = bytes.fromhex(
+    switch_exit_fixture_bytes = bytes.fromhex(
         "4143530088030000a70337a700e1934f1a000000a700e1a7019101f06f002e00f01101f0081900a700f06f010d0036f00819"
         "01b00000f006a700174f6700000055a701e1579fb101370903000040010300008601a700a00300000300a11c00a702e1a700"
         "f05e3601a700e1a7018fa70137a700e1f06036a703e1a5038002000003e0010000a701f00ea70f1901a70019021c02a70016"
@@ -96589,34 +96589,34 @@ L_000010:
         "3634af0100001c00a707174faa010000a70be1190234af010000a70ce11902551c02571c0058f0701903551c0357a70de157"
         "f0701903551c03571c0158f070190355a706e19e1c03579fb100370903000040010300008601a700a1cd5350545220000000"
         "ffff040008000000feff00001b000000fdff000023000000fcff000168000000534e414d5c00000004000000140000002400"
-        "0000370000004b00000043616e6e6f6e67756e5f454e5445520043616e6e6f6e67756e556e697175655449440043616e6e6f"
-        "6e67756e506c61796572426f64790043616e6e6f6e67756e506f77657200000046554e4308000000020200003b010000464e"
-        "414d240000000100000008000000646973706c617963616e6e6f6e67756e636f756e74646f776e0000005354524cbc000000"
+        "0000370000004b000000546573744163746f725f454e54455200546573744163746f72556e69717565544944005465737441"
+        "63746f72506c61796572426f647900546573744163746f72506f77657200000046554e4308000000020200003b010000464e"
+        "414d240000000100000008000000646973706c6179746573746163746f72636f756e74646f776e0000005354524cbc000000"
         "000000000e00000000000000440000004e0000004f000000550000005f00000072000000830000009200000098000000a500"
-        "0000aa000000af000000b4000000b900000043616e6e6f6e67756e0000446561746800536d616c6c466f6e74004d616e6167"
-        "696e6720496e76656e746f72790053656c656374696e6720576561706f6e0043414e4e4f4e47554e4c4142454c00205c6372"
-        "300048617343616e6e6f6e67756e00205c636700205c636100205c636900205c6371002e0000414c494200000000ec010000"
+        "0000aa000000af000000b4000000b9000000546573744163746f720000446561746800536d616c6c466f6e74004d616e6167"
+        "696e6720496e76656e746f72790053656c656374696e6720576561706f6e00544553544143544f524c4142454c00205c6372"
+        "3000486173546573744163746f7200205c636700205c636100205c636900205c6371002e0000414c494200000000ec010000"
         "414353650000000000000000"
     )
-    cannongun_probe = ACSFile(
-        cannongun_object_bytes, "cannongun_switch_exit_trampoline_regression.o"
+    switch_exit_probe = ACSFile(
+        switch_exit_fixture_bytes, "switch_exit_trampoline_regression.o"
     )
-    cannongun_probe.set_acc_database(ACCDatabase.default())
-    cannongun_text = cannongun_probe.pseudo_acs_text(localize=False)
-    assert "while ((selectorValue > 0) || ((loopCounter > 0) &&" in cannongun_text
-    assert "switch (selectorValue)" in cannongun_text
-    assert "case 1:" in cannongun_text and "case 9:" in cannongun_text
-    assert r'stringValue1 = " \ca";' in cannongun_text
-    assert "break;" in cannongun_text
+    switch_exit_probe.set_acc_database(ACCDatabase.default())
+    switch_exit_text = switch_exit_probe.pseudo_acs_text(localize=False)
+    assert "while ((selectorValue > 0) || ((loopCounter > 0) &&" in switch_exit_text
+    assert "switch (selectorValue)" in switch_exit_text
+    assert "case 1:" in switch_exit_text and "case 9:" in switch_exit_text
+    assert r'stringValue1 = " \ca";' in switch_exit_text
+    assert "break;" in switch_exit_text
     # The renderer has historically kept the second selector check as a
     # nested IF/ELSE (identically in v407/v408); do not require an else-if
     # condition inversion that is not part of the current source structurer.
-    assert "if (!((numberValue <= 2)))" in cannongun_text, cannongun_text
-    assert "if (!((numberValue <= 7)))" in cannongun_text, cannongun_text
-    assert cannongun_text.index(r'stringValue1 = " \cq";') < cannongun_text.index(r'stringValue1 = " \ci";')
-    assert "TODO: unresolved control-flow transfer" not in cannongun_text
-    assert "TODO: bytecode branch destination" not in cannongun_text
-    assert "goto L_" not in cannongun_text
+    assert "if (!((numberValue <= 2)))" in switch_exit_text, switch_exit_text
+    assert "if (!((numberValue <= 7)))" in switch_exit_text, switch_exit_text
+    assert switch_exit_text.index(r'stringValue1 = " \cq";') < switch_exit_text.index(r'stringValue1 = " \ci";')
+    assert "TODO: unresolved control-flow transfer" not in switch_exit_text
+    assert "TODO: bytecode branch destination" not in switch_exit_text
+    assert "goto L_" not in switch_exit_text
 
     # ACC may route an enclosing switch's BREAK through the GOTO immediately
     # after a nested switch's CASEGOTOSORTED table. That GOTO is an exit
