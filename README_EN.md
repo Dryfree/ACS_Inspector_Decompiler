@@ -171,7 +171,12 @@ The CLI can use `--acc-dir` to specify a directory containing ACC sources. The a
 
 ### Multiple Object Files and Correlation
 
-The **"Load multiple ACS.o files"** button opens a separate workspace. Objects are first analyzed independently. Correlation can then be performed, proposed cross-object relationships can be examined, and ACS output or complete session data can be exported. Correlation is not required for ordinary opening and saving of a single `.o` file.
+ACS Inspector Decompiler supports loading multiple ACS `.o` files into a separate workspace for cross-object analysis.
+Correlation analyzes dependencies between objects, matches function and library imports/exports, and identifies additional potential relationships using structural and semantic evidence.
+Confirmed cross-object relationships allow additional semantic information to be transferred between objects, improving the recovery of function arguments, types and other program characteristics.
+The workspace provides access to correlation results, proposed relationships, and export of ACS output or complete session data.
+Correlation is optional and is not required for ordinary single-object decompilation.
+
 
 ## Command-Line Usage
 
