@@ -12127,7 +12127,7 @@ def run_warning_comment_layout_tests() -> None:
     bounce_branch_warning = NumericDiagnosticRecord(
         code="possible-fixed-literal", message="candidate", raw_value=-720896,
         instruction_offset=0x7351, region="ElseIfNumericWarningProbe",
-        expression="if (!((orbbvelocityz[PlayerNumber()] < -720896))) goto L_0073B1;",
+        expression="if (!((verticalVelocity[PlayerNumber()] < -720896))) goto L_0073B1;",
         context="conditional branch",
         possible_source_spellings=("int -720896", "fixed -11.0"),
     )
@@ -12141,7 +12141,7 @@ def run_warning_comment_layout_tests() -> None:
         'script "ElseIfNumericWarningProbe" (void)\n{\n'
         '    if (value)\n    {\n        First();\n'
         '    } else if (((CheckSolidFooting(0, 0) != 0)) && '
-        '(orbbvelocityz[PlayerNumber()] < -720896))\n    {\n'
+        '(verticalVelocity[PlayerNumber()] < -720896))\n    {\n'
         '        Bounce();\n    }\n}\n'
     )
     else_if_reattached = reattach_structured_acc_numeric_diagnostic_comments(
@@ -33492,7 +33492,7 @@ class ACSFile:
                     ("candidatepoint", "candidatePointIndex"),
                     ("replacement", "replacementIndex"),
                     ("objective", "objectiveIndex"),
-                    ("totem", "totemIndex"), ("frag", "playerIndex"),
+                    ("frag", "playerIndex"),
                     ("player", "playerIndex"), ("team", "teamIndex"),
                     ("weapon", "weaponIndex"), ("upgrade", "upgradeIndex"),
                     ("monster", "monsterIndex"), ("enemy", "enemyIndex"),
@@ -33997,8 +33997,8 @@ class ACSFile:
                   "одно значение умножается на три компоненты скорости и используется делителем FixedDiv")
 
         # A speed parameter compared with a derived 2D/3D vector magnitude
-        # and squared to derive the remaining velocity component is the
-        # requested projectile launch speed. The vector length is usually
+        # and squared to derive the remaining velocity component is a launch
+        # speed. The vector length is usually
         # stored in a temporary first, so follow that one-step data flow.
         vector_length_result_slots = {
             index for index, values in assignments.items()
@@ -34024,18 +34024,6 @@ class ACSFile:
             if is_speed_difference and is_squared_for_velocity:
                 offer(slot, "projectileSpeed", 0.94,
                       "значение сравнивается с сохранённой длиной рассчитанного вектора скорости и возводится в квадрат при вычислении скорости снаряда")
-
-            is_angle_offset = any(
-                "fixedangmod(" in expression.casefold()
-                and _cached_re_search(
-                    rf"(?:local_|arg)\d+\s*\+\s*{token}\b|\b{token}\s*\+\s*(?:local_|arg)\d+",
-                    expression,
-                )
-                for expression in expressions
-            )
-            if is_angle_offset:
-                offer(slot, "angleOffset", 0.93,
-                      "аргумент прибавляется к направлению перед нормализацией угла")
 
         # An optional parameter copied into the already identified flight-time
         # variable under its own branch guard is a caller-provided time override.
@@ -34085,7 +34073,7 @@ class ACSFile:
                               "параметр выбирает ветвь, где Random использует время, найденное циклом перехвата")
 
         # In a trajectory helper, a lateral offset is multiplied by cosine and
-        # sine of a quarter-turn-adjusted actor angle; a forward offset uses the
+        # sine of an angle adjusted by a quarter turn; a forward offset uses the
         # actor's unmodified angle. The later set adjusts the actual spawn point
         # after the aim origin has been calculated.
         def _slot_has_coordinate_trig(values: List[str], slot: int, axis: str) -> bool:
@@ -34096,9 +34084,13 @@ class ACSFile:
                     continue
                 if "fixedmul(" not in folded:
                     continue
-                if axis == "lateral" and "fixedangmod(" in folded and ("cos(" in folded or "sin(" in folded):
+                quarter_turn_adjustment = bool(
+                    _cached_re_search(r"(?:\+|-)\s*(?:0\.25|16384)\b", folded)
+                )
+                has_trig_component = "cos(" in folded or "sin(" in folded
+                if axis == "lateral" and quarter_turn_adjustment and has_trig_component:
                     return True
-                if axis == "forward" and "fixedangmod(" not in folded and ("cos(" in folded or "sin(" in folded):
+                if axis == "forward" and not quarter_turn_adjustment and has_trig_component:
                     return True
             return False
 
@@ -37754,7 +37746,7 @@ class ACSFile:
                       "второй аргумент участвует в нормализации разности углов")
 
         # Trigonometric APIs are useful broad evidence for an angle-like input.
-        for call_name in ("sin", "cos", "tan", "fixedangmod"):
+        for call_name in ("sin", "cos", "tan"):
             for call_args in calls_by_name.get(call_name, ()):
                 for argument in call_args[:1]:
                     slot = direct_slot(argument)
@@ -39286,7 +39278,7 @@ class ACSFile:
             return parsed_ast
 
         # Generic min/max accumulator naming was tested against source-backed
-        # QCDE5 and removed: comparisons elsewhere in a region can be unrelated
+        # sample project and removed: comparisons elsewhere in a region can be unrelated
         # to an unconditional assignment (e.g. hpWas), producing false names.
         # Reintroduce only with CFG-dominance proof tying the comparison branch
         # to the matching assignment.
@@ -39410,7 +39402,7 @@ class ACSFile:
                     )
 
         # ------------------------------------------------------------------
-        # v152: consolidated object-only refinements from the four QCDE5
+        # v152: consolidated object-only refinements from earlier
         # analysis stages. These rules are based on bytecode expressions,
         # assignment/use chains, API argument positions and array domains;
         # no ACS/BCS source is accessed by the decompiler.
@@ -39614,11 +39606,11 @@ class ACSFile:
                     offer(target_slot, "playerNumberLocal", 0.94,
                           "остаток от деления ActivatorTid-derived идентификатора используется как номер игрока")
                 if _cached_re_search(r"/\s*(?:128|[0-9]+)", value) and any(
-                    _cached_re_search(rf"\btotem[A-Za-z0-9_]*\s*\[[^\]]*\b{token}\b", expression, re.IGNORECASE)
+                    _cached_re_search(rf"\b[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]*\b{token}\b", expression, re.IGNORECASE)
                     for expression in analysis_expressions
                 ):
-                    offer(target_slot, "totemIndex", 0.92,
-                          "старшая часть упакованного ActivatorTid адресует измерение массива totem")
+                    offer(target_slot, "entityIndex", 0.90,
+                          "часть идентификатора ActivatorTID используется как индекс массива")
 
         # A player number may be encoded as an actor TID by adding a constant
         # base (commonly 1000). Name the original value as a player number only
@@ -43302,7 +43294,7 @@ class ACSFile:
                 token = re.escape(slot_token(slot))
                 mentions = any(_v410_slot_mentioned(value, slot) for value in expressions)
                 abs_input = any(
-                    _cached_re_search(rf"\b(?:bcsutils\.)?abs\s*\(\s*{token}\s*\)", value, re.IGNORECASE)
+                    _cached_re_search(rf"\babs\s*\(\s*{token}\s*\)", value, re.IGNORECASE)
                     for value in expressions
                 )
                 if mentions and (abs_input or any(
@@ -43402,10 +43394,13 @@ class ACSFile:
                         offer(state_slot, "bitValue", 0.91,
                               "значение передаётся в позицию включения/сброса бита у SetBit")
 
-        # 3D vector rotation helpers convert a vector to angles, add two
-        # independent angular inputs to yaw/pitch, then convert back to a
-        # vector. The two inputs and their intermediate values have stable
-        # geometric roles regardless of the owning project or module.
+        # Generic 3D vector-angle conversion pattern. Some ACS helper APIs
+        # expose the yaw and pitch results of VectorToAngles through the
+        # conventional shared result registers r1 and r2. When the same routine
+        # subsequently converts angles back to a vector, additions to those
+        # components identify the independent angle and pitch inputs. This
+        # relies on the conversion/data-flow pattern, not a library or project
+        # namespace.
         has_vector_to_angles = any(
             str(name).casefold().rsplit(".", 1)[-1] in {"vectortoangles", "vectortoyawpitch"}
             for _offset, name, _args in semantic_api_calls
@@ -43415,21 +43410,30 @@ class ACSFile:
             for _offset, name, _args in semantic_api_calls
         )
         if has_vector_to_angles and has_angles_to_vector:
-            angle_inputs: List[int] = []
-            pitch_inputs: List[int] = []
-            for slot, assigned_values in assignments.items():
-                if slot >= region.argc:
-                    continue
-                joined = " ".join(assigned_values)
-                if _cached_re_search(r"\br1\b\s*\+\s*" + re.escape(slot_token(slot)) + r"\b", joined, re.IGNORECASE):
-                    angle_inputs.append(slot)
-                if _cached_re_search(r"\br2\b\s*\+\s*" + re.escape(slot_token(slot)) + r"\b", joined, re.IGNORECASE):
-                    pitch_inputs.append(slot)
-            if len(set(angle_inputs)) == 1 and len(set(pitch_inputs)) == 1:
-                offer(angle_inputs[0], "angle", 0.90,
-                      "параметр прибавляется к первой угловой компоненте VectorToAngles перед AnglesToVector")
-                offer(pitch_inputs[0], "pitch", 0.90,
-                      "параметр прибавляется ко второй угловой компоненте VectorToAngles перед AnglesToVector")
+            angle_inputs: set[int] = set()
+            pitch_inputs: set[int] = set()
+            for _target_slot, assigned_values in assignments.items():
+                joined = " ".join(map(str, assigned_values))
+                for match in _cached_re_finditer(
+                    r"\br1\s*\+\s*(arg\d+|local_\d+)\b", joined, re.IGNORECASE
+                ):
+                    input_slot = _slot_token_index(match.group(1))
+                    if input_slot is not None and input_slot < region.argc:
+                        angle_inputs.add(input_slot)
+                for match in _cached_re_finditer(
+                    r"\br2\s*\+\s*(arg\d+|local_\d+)\b", joined, re.IGNORECASE
+                ):
+                    input_slot = _slot_token_index(match.group(1))
+                    if input_slot is not None and input_slot < region.argc:
+                        pitch_inputs.add(input_slot)
+            if len(angle_inputs) == 1 and len(pitch_inputs) == 1:
+                angle_slot = next(iter(angle_inputs))
+                pitch_slot = next(iter(pitch_inputs))
+                if angle_slot != pitch_slot:
+                    offer(angle_slot, "angle", 0.90,
+                          "параметр прибавляется к первой угловой компоненте VectorToAngles перед AnglesToVector")
+                    offer(pitch_slot, "pitch", 0.90,
+                          "параметр прибавляется ко второй угловой компоненте VectorToAngles перед AnglesToVector")
 
         # A bisection search keeps lower and upper endpoints, computes their
         # midpoint, and moves one endpoint to that midpoint based on a test.
@@ -43752,49 +43756,6 @@ class ACSFile:
                     ):
                         offer(target_slot, "fractionString", 0.90,
                               "строковый аккумулятор собирает цифры дробной части перед конкатенацией с целой частью")
-
-        # 3D vector rotation: VectorToAngles writes yaw/pitch to the shared
-        # vector result registers; the final two inputs offset those values,
-        # then AnglesToVector emits the rotated direction components.
-        call_leaves = {str(name).casefold().rsplit(".", 1)[-1] for name, _args in call_records}
-        if "vectortoangles" in call_leaves and "anglestovector" in call_leaves:
-            yaw_offset_slot = None
-            pitch_offset_slot = None
-            vector_length_slots: set[int] = set()
-            for target_slot, assigned_values in assignments.items():
-                for value in map(str, assigned_values):
-                    if _cached_re_search(r"\bbcsutils\.r1\s*\+\s*arg\d+\b", value, re.IGNORECASE):
-                        match = _cached_re_search(r"\barg(\d+)\b", value, re.IGNORECASE)
-                        if match:
-                            yaw_offset_slot = int(match.group(1))
-                        offer(target_slot, "resultAngle", 0.91,
-                              "угловая компонента r1 от VectorToAngles складывается с угловым смещением")
-                    if _cached_re_search(r"\bbcsutils\.r2\s*\+\s*arg\d+\b", value, re.IGNORECASE):
-                        match = _cached_re_search(r"\barg(\d+)\b", value, re.IGNORECASE)
-                        if match:
-                            pitch_offset_slot = int(match.group(1))
-                        offer(target_slot, "resultPitch", 0.91,
-                              "компонента наклона r2 от VectorToAngles складывается со смещением pitch")
-                    if _cached_re_search(r"\bvectorlength3d\s*\(", value, re.IGNORECASE):
-                        vector_length_slots.add(target_slot)
-                        offer(target_slot, "vectorLength", 0.92,
-                              "сохраняет длину исходного вектора перед его поворотом")
-            if yaw_offset_slot is not None:
-                offer(yaw_offset_slot, "angleOffset", 0.93,
-                      "прибавляется к углу, полученному через VectorToAngles")
-            if pitch_offset_slot is not None:
-                offer(pitch_offset_slot, "pitchOffset", 0.93,
-                      "прибавляется к pitch, полученному через VectorToAngles")
-            result_register_roles = {"bcsutils.r1": "rotatedX", "bcsutils.r2": "rotatedY", "bcsutils.r3": "rotatedZ"}
-            for target_slot, assigned_values in assignments.items():
-                for value in map(str, assigned_values):
-                    for register, role in result_register_roles.items():
-                        if _cached_re_search(rf"\b{re.escape(register)}\b", value, re.IGNORECASE):
-                            # Only name the post-AnglesToVector copies, not
-                            # arbitrary earlier uses of the shared registers.
-                            if any("anglestovector(" in str(expr).casefold() for expr in expressions):
-                                offer(target_slot, role, 0.88,
-                                      "копия соответствующей компоненты после AnglesToVector")
 
         # The ray direction basis Cos(pitch)*Cos(angle), Cos(pitch)*Sin(angle),
         # -Sin(pitch) is a general 3D spherical-coordinate signature.
@@ -46680,7 +46641,7 @@ class ACSFile:
         recovers names only when the complete initializer is supported by a
         known enum family. Evidence comes first from actual array-element use
         in an argument position whose API signature declares an enum family.
-        For unused arrays, a clear semantic array name (for example TeamColors)
+        For unused arrays, a clear semantic array name (for example ProbeColors)
         may be combined with complete CR_* value coverage. Ordinary integer
         arrays are never rewritten globally or merely because one value happens
         to match an enum constant.
@@ -47454,9 +47415,9 @@ class ACSFile:
         ] = []
         candidate_sibling_index_sets: Dict[Tuple[str, Tuple[int, ...], int], Set[Tuple[str, ...]]] = defaultdict(set)
         # A known one-dimensional sibling can independently prove the extent
-        # of a leading coordinate. Example: `lootbox_types[grade]` has a
-        # metadata extent of 3 while `lootbox_subrarity[grade * 16 + item]`
-        # uses the same `grade` in the same function. The target's own total
+        # of a leading coordinate. For example, `item_type_by_tier[tier]` may
+        # provide the first dimension for `item_rarity_by_tier[tier * 16 + item]`
+        # when both accesses share the same region and index expression. The target's own total
         # size then fixes the remaining dimension at 16. This is shape evidence,
         # not a name-based rule; require a real flat declaration and exact
         # expression/region agreement.
@@ -49703,10 +49664,9 @@ class ACSFile:
             fixed_switch_case_facts = dict(
                 self._global_numeric_model.fixed_switch_case_facts_by_region.get(region.start, {})
             )
-            # Keep angle as a separate domain. This pass recognizes both
-            # angle-returning APIs (local variables) and full-turn normalization
-            # helpers such as FixedAngMod, even when no multi-object signature
-            # is available.
+            # Keep angle as a separate domain. This pass recognizes angle-returning
+            # APIs and object-local full-turn normalization patterns, even when
+            # no multi-object signature is available.
             angle_variable_ids: Set[int] = infer_angle_script_variables(
                 instructions, self.acc_database, multi_object_call_signatures
             )
@@ -49769,9 +49729,9 @@ class ACSFile:
             )
             # The multi-object overlay also carries the merged signature of
             # this function itself. Apply those proven parameter types inside
-            # the provider body, not only at import call sites. In particular,
-            # a helper such as FixedAngMod may only compare/modulo its argument;
-            # its callers establish the fixed-angle type even though its body
+            # the provider body, not only at import call sites. A helper may only
+            # compare or normalize its argument; its callers can establish the
+            # fixed-angle type even though its body
             # has no direct fixed API sink.
             if region.kind == "function":
                 own_function_signature = getattr(
@@ -63892,8 +63852,8 @@ def structure_pseudo_acs(
                                         # the edge that enters the next loop region; IFNOTGOTO
                                         # has already been rendered as `if (!(...)) goto ...`.
                                         # Inverting either expression here reverses that edge and
-                                        # changes the source loop condition (QCDE SetTidIfHadNone
-                                        # is a concrete example: IsTidUsed(tid) && tid < lasttid).
+                                        # changes the source loop condition (a concrete
+                                        # compound-guard example: IsTidUsed(tid) && tid < lasttid).
                                         body_condition = body_branch.group(1)
                                         test_condition = test_branch.group(1)
                                         combined = f"({body_condition}) && ({test_condition})"
@@ -79884,7 +79844,7 @@ def build_multi_object_variable_identity_layer(
     # semantic contract back to the caller's variable; it does NOT make the two
     # storage slots identical or allow a helper's local role to overwrite the
     # caller's stronger semantic name. This avoids mistakes such as replacing
-    # ProjInt_Brute.arg2=projectileSpeed with sq.arg0=valueToSquare.
+    # a caller parameter name with a callee-local name.
     generic_name = _cached_re_compile(
         r"^(?:arg\d+|local_\d+|mapvar_\d+|maparray_\d+|globalvar_\d+|globalarray_\d+)$",
         re.IGNORECASE,
@@ -80866,8 +80826,8 @@ def build_multi_object_semantic_overlays(
 
     # Propagate angle parameter types after real virtual-link bindings are
     # known. The first object-local indexing pass can recognize built-in angle
-    # sinks and normalization helpers, but an imported user function such as
-    # FixedAngMod may be the only evidence that a caller parameter is angular.
+    # sinks and normalization helpers. An imported function's proven signature
+    # can also establish that a caller parameter is angular.
     # Iterate across linked components until these angle signatures stabilize.
     angle_database = ACCDatabase.default()
     links_by_importer: Dict[str, List[MultiObjectVirtualFunctionLink]] = {}
@@ -80930,8 +80890,9 @@ def build_multi_object_semantic_overlays(
             break
 
     # Fixed-point parameter inference also needs the resolved user-function
-    # signatures. For example, ProjInt_Brute receives projectileSpeed and
-    # passes it to imported sq(), whose parameter is consumed by FixedMul.
+    # signatures. A caller may pass a value to an imported helper whose
+    # parameter is consumed by a Fixed API, even when the caller has no local
+    # contract for that helper yet.
     # The initial per-object pass cannot see that import's signature, so run a
     # linked second pass and propagate only positions supported by every body
     # in a merged component. Angle parameters remain in their separate set.
@@ -88161,184 +88122,12 @@ def run_possible_hex_constant_table_tests() -> None:
     assert possible_hex_constant_table_from_object_evidence(**local_kwargs), "local SHA-like array should be flagged"
 
 
-def run_numeric_object_fixture_tests() -> None:
-    """Run numeric regression checks against real user-supplied ACC objects.
+def run_synthetic_multi_object_numeric_tests() -> None:
+    """Verify cross-object numeric propagation using synthetic indexes only.
 
-    The portable package may include these compact object-only fixtures. Their
-    paired original .acs files are intentionally not bundled. When this folder
-    is absent (for a standalone script copy), only the synthetic tests run.
+    These tests construct in-memory object indexes and value-flow graphs;
+    they do not bundle or reopen third-party ACS objects or source files.
     """
-    fixture_dir = Path(__file__).resolve().parent / "numeric_fixtures"
-    if not fixture_dir.is_dir():
-        return
-
-    fixture_names = (
-        "commonFuncs.o",
-        "mathFuncs.o",
-        "miscFuncs.o",
-        "Announcers.o",
-        "CHACS.O",
-        "CHSett.o",
-    )
-    paths = [fixture_dir / name for name in fixture_names]
-    missing = [path.name for path in paths if not path.is_file()]
-    if missing:
-        raise AssertionError(f"Numeric regression fixtures are incomplete: {', '.join(missing)}")
-
-    database = ACCDatabase.default()
-    parsed_objects: Dict[str, ACSFile] = {}
-    indexes: List[MultiObjectFileIndex] = []
-    single_outputs: Dict[str, str] = {}
-
-    for path in paths:
-        parsed = ACSFile(path.read_bytes(), str(path))
-        parsed.set_acc_database(database)
-        parsed.set_language("en")
-        parsed_objects[path.name] = parsed
-        indexes.append(build_multi_object_index(str(path), database, "en", parsed=parsed))
-        single_outputs[path.name] = parsed.pseudo_acs_text()
-
-    # Single-object checks: API/property signatures and fixed arithmetic must
-    # recover only values supported by their local semantic context.
-    math_text = single_outputs["mathFuncs.o"]
-    assert "VectorAngle(1.0, tangentRatio)" in math_text
-    assert "angleValue % 32768" in math_text, "Ambiguous t_ang modulus must remain integer in emitted ACS"
-    t_ang_warning_lines = [
-        line for line in math_text.splitlines()
-        if "angleValue % 32768" in line and "NUMERIC TYPE WARNING" in line
-    ]
-    assert len(t_ang_warning_lines) == 1, "t_ang modulus source-spelling ambiguity was not reported inline"
-    assert "int 32768" in t_ang_warning_lines[0] and "fixed 0.5" in t_ang_warning_lines[0]
-
-    # Provenance must persist through P-code extraction, expression-stack
-    # operations, fixed-signature analysis, and final ACS source emission.
-    math_object = parsed_objects["mathFuncs.o"]
-    vector_angle_emissions = [
-        record for record in math_object.numeric_emission_records
-        if record.context == "VectorAngle call"
-        and "VectorAngle(1.0, tangentRatio)" in record.rendered_expression
-    ]
-    assert vector_angle_emissions, "Typed numeric provenance was lost before VectorAngle ACS emission"
-    assert vector_angle_emissions[0].semantic_type == NUMERIC_TYPE_ANGLE, (
-        "VectorAngle call result inherited the fixed type of one of its arguments"
-    )
-    assert any(
-        constant.raw_value == 65536
-        and constant.instruction_offset is not None
-        and constant.semantic_type == NUMERIC_TYPE_FIXED
-        and any(evidence.source == "pcode-immediate" for evidence in constant.evidence)
-        and any(evidence.source == "builtin-signature" for evidence in constant.evidence)
-        for record in vector_angle_emissions for constant in record.constants
-    ), "VectorAngle emission record did not retain the P-code literal and type evidence"
-    modulus_emissions = [
-        record for record in math_object.numeric_emission_records
-        if record.rendered_expression.strip() == "angleValue %= 65536;"
-    ]
-    assert modulus_emissions, "Final emission provenance for ambiguous modulus was not retained"
-    assert any(
-        constant.raw_value == 65536
-        and constant.semantic_type == NUMERIC_TYPE_UNKNOWN
-        and constant.instruction_offset is not None
-        for record in modulus_emissions for constant in record.constants
-    ), "Ambiguous modulus immediate was incorrectly assigned a semantic type"
-    numeric_report_entries = [
-        item for item in collect_manual_review_warnings(math_text)
-        if item.get("category") == "numeric-type"
-    ]
-    assert len(numeric_report_entries) == len(math_object.numeric_diagnostics) == 4
-    numeric_warning_lines = [
-        line for line in math_text.splitlines()
-        if "NUMERIC TYPE WARNING" in line
-    ]
-    assert len(numeric_warning_lines) == 4
-    assert all("kept as integer" in line for line in numeric_warning_lines)
-    assert any("int 32768" in line and "fixed 0.5" in line for line in numeric_warning_lines)
-    assert any("int 65536" in line and "fixed 1.0" in line for line in numeric_warning_lines)
-    assert any("int -65536" in line and "fixed -1.0" in line for line in numeric_warning_lines)
-    assert any("angleValue %= 65536;" in line for line in numeric_warning_lines)
-    assert any("angleValue %= -65536;" in line for line in numeric_warning_lines)
-    assert any("angleValue = angleValue + 65536;" in line for line in numeric_warning_lines)
-    assert not any("return angleValue;" in line and "NUMERIC TYPE WARNING" in line for line in numeric_warning_lines)
-    assert "Numeric-type diagnostics:" not in math_text
-    warning_report = manual_review_warning_report(math_text, "en")
-    assert "Decompilation warnings" in warning_report and "Numeric type" in warning_report
-    numeric_json = json.loads(numeric_provenance_json(
-        math_object.filename,
-        math_object.numeric_emission_records,
-        math_object.numeric_diagnostics,
-    ))
-    assert numeric_json["schema"] == "acs-decompiler.numeric-provenance"
-    assert numeric_json["summary"]["diagnostic_count"] == 4
-    assert any(
-        diagnostic["raw_value"] == 32768
-        and diagnostic["possible_source_spellings"] == ["int 32768", "fixed 0.5"]
-        for diagnostic in numeric_json["diagnostics"]
-    ), "JSON export omitted the alternative source spelling for t_ang modulus"
-    assert any(
-        constant["raw_signed_32"] == 65536
-        and constant["semantic_type"] == NUMERIC_TYPE_FIXED
-        and constant["instruction_offset_hex"] is not None
-        and any(item["source"] == "builtin-signature" for item in constant["evidence"])
-        for emission in numeric_json["emissions"]
-        for constant in emission["constants"]
-    ), "JSON export lost raw P-code value or its type evidence"
-    assert any(
-        diagnostic["raw_value"] == 65536
-        and diagnostic["instruction_offset_hex"] is not None
-        for diagnostic in numeric_json["diagnostics"]
-    ), "JSON export lost ambiguity diagnostics"
-
-    misc_text = single_outputs["miscFuncs.o"]
-    assert "fixedangmod(actorAngle - 0.25)" in misc_text
-    assert "fixedangmod(actorAngle + 0.25)" in misc_text
-
-    common_text = single_outputs["commonFuncs.o"]
-    assert "% 0.5 > 0.25" in common_text
-    assert "+ 0.125) % 0.5" in common_text
-
-    chsett_text = single_outputs["CHSett.o"]
-    assert "* 0.5" in chsett_text
-    assert "APROP_SPEED, 18.0" in chsett_text
-    assert "APROP_DAMAGEMULTIPLIER, 1.5" in chsett_text
-    assert "APROP_DAMAGEMULTIPLIER, 1)" in chsett_text
-    chsett_object = parsed_objects["CHSett.o"]
-    assert not chsett_object.numeric_diagnostics, (
-        "Obvious integer literals in CHSett (such as +10, +7 and multiplier 1) "
-        "must not generate numeric ambiguity warnings"
-    )
-    assert "NUMERIC TYPE WARNING" not in chsett_text
-
-    # All real fixtures are loaded together so provider-side function parameter
-    # types are transferred across actual LOAD/FUNC links. This is necessary to
-    # type FixedAngMod's argument inside its own body; its implementation does
-    # not pass that parameter to a fixed API directly.
-    merged = build_multi_object_merged_index(indexes)
-    candidates, rejected = correlate_multi_object_indexes(indexes, merged)
-    overlays = build_multi_object_semantic_overlays(indexes, candidates, merged)
-    assert not rejected, f"Unexpected multi-object correlation rejections: {rejected[:5]}"
-    # The next-stage GNSI graph is a real namespaced union of all region graphs,
-    # not just another set of per-function contracts. It must contain both
-    # argument and return value edges across confirmed virtual import links.
-    merged_numeric_graph = merged.numeric_value_graph
-    assert merged_numeric_graph is not None, "multi-object numeric value graph was not retained"
-    assert merged_numeric_graph.object_count == len(indexes)
-    assert merged_numeric_graph.region_count > 0 and len(merged_numeric_graph.nodes) > 0
-    assert merged_numeric_graph.argument_value_edges, "no inter-object argument value-flow edges were built"
-    assert merged_numeric_graph.parameter_edges, "no inter-object parameter type constraints were built"
-    assert merged_numeric_graph.return_edges, "no inter-object return value edges were built"
-    assert all(edge.source_node_id in merged_numeric_graph.nodes
-               and edge.target_node_id in merged_numeric_graph.nodes
-               for edge in merged_numeric_graph.cross_object_edges), (
-        "merged graph contains a dangling cross-object value edge"
-    )
-    assert merged_numeric_graph.propagated_node_count > 0, (
-        "merged graph did not propagate any proven numeric facts"
-    )
-    for _overlay_path, _overlay in overlays.items():
-        graph_summary = _overlay.get("global_numeric_graph_summary", {})
-        assert graph_summary.get("node_count", 0) == len(merged_numeric_graph.nodes)
-        assert graph_summary.get("cross_object_edge_count", 0) == len(merged_numeric_graph.cross_object_edges)
-
     # Synthetic A -> B -> C return chain: a proven fixed return in A flows to
     # B's imported call result, becomes B's function return producer, then flows
     # to C's imported call result. A separate D -> E parameter edge verifies
@@ -88599,101 +88388,6 @@ def run_numeric_object_fixture_tests() -> None:
     map_graph_json = json.loads(multi_object_numeric_value_graph_json(map_graph))
     assert map_graph_json["summary"]["mimp_mapvar_edge_count"] == 1
     assert map_graph_json["summary"]["aimp_maparray_edge_count"] == 1
-    assert len(merged.resolved_module_links) >= 5
-    assert any(
-        link.function_name.casefold() == "fixedangmod"
-        and Path(link.importer_path).name == "miscFuncs.o"
-        and Path(link.provider_path).name == "mathFuncs.o"
-        and link.abi_matches
-        for link in merged.resolved_function_links
-    ), "FixedAngMod import was not resolved through the real object link"
-    projint_signature = overlays[str((fixture_dir / "miscFuncs.o").resolve())][
-        "function_signatures_by_name"
-    ][("projint_brute", 14)]
-    assert 2 in projint_signature.fixed_argument_positions, (
-        "ProjInt_Brute projectileSpeed was not typed through its imported sq() call"
-    )
-    assert 11 in projint_signature.angle_argument_positions, (
-        "ProjInt_Brute angleOffset was not typed through its imported FixedAngMod call"
-    )
-
-    # Fixed return contracts must cross the actual virtual import edge too,
-    # not only fixed/angle parameter positions. mathFuncs.sq() has a body and
-    # a globally proven fixed return domain; the FUNC import in miscFuncs must
-    # inherit it only because the resolved link is ABI-compatible.
-    math_path = str((fixture_dir / "mathFuncs.o").resolve())
-    misc_path = str((fixture_dir / "miscFuncs.o").resolve())
-    math_sq = next(
-        item for item in indexes[[Path(item.path).name for item in indexes].index("mathFuncs.o")].functions
-        if item.name.casefold() == "sq" and int(item.argc) == 1 and item.has_body
-    )
-    misc_index = next(
-        item for item in indexes[[Path(item.path).name for item in indexes].index("miscFuncs.o")].functions
-        if item.name.casefold() == "sq" and int(item.argc) == 1 and not item.has_body
-    )
-    assert math_sq.returns_fixed, "provider-side GNSI did not infer sq()'s fixed return contract"
-    imported_sq_signature = overlays[misc_path]["call_signatures_by_index"][int(misc_index.index)]
-    assert imported_sq_signature.returns_fixed, (
-        "fixed return contract was not transferred to the imported sq() FUNC index"
-    )
-    assert math_path in imported_sq_signature.source_paths
-
-    multi_outputs: Dict[str, str] = {}
-    for path in paths:
-        parsed = parsed_objects[path.name]
-        overlay = overlays.get(str(path.resolve()), {})
-        parsed._multi_object_call_signatures_by_index = dict(
-            overlay.get("call_signatures_by_index", {})
-        )
-        parsed._multi_object_function_signatures_by_name = dict(
-            overlay.get("function_signatures_by_name", {})
-        )
-        parsed._multi_object_capture_variable_identity = True
-        multi_outputs[path.name] = parsed.pseudo_acs_text()
-
-    math_multi = multi_outputs["mathFuncs.o"]
-    chacs_multi = multi_outputs["CHACS.O"]
-    # The angleOffset parameter of ProjInt_Brute is typed through its call to
-    # the imported FixedAngMod helper. Its 1024 P-code value is therefore
-    # emitted as the exact fixed angle 0.015625, not as an untyped integer.
-    assert "projectileSpeed = 20.0" in chacs_multi
-    assert "28.0, 14.0, 0, 0.015625, 0, 0" in chacs_multi
-    assert "28.0, 14.0, 0, -0.015625, 0, 0" in chacs_multi
-    chacs_emissions = parsed_objects["CHACS.O"].numeric_emission_records
-    assert any(
-        "0.015625" in record.rendered_expression
-        and any(
-            constant.raw_value == 1024
-            and constant.semantic_type == NUMERIC_TYPE_ANGLE
-            and constant.instruction_offset is not None
-            for constant in record.constants
-        )
-        for record in chacs_emissions
-    ), "Cross-object angle typing was not retained at the final ACS emission boundary"
-    chacs_numeric_json = json.loads(numeric_provenance_json(
-        parsed_objects["CHACS.O"].filename,
-        chacs_emissions,
-        parsed_objects["CHACS.O"].numeric_diagnostics,
-    ))
-    assert any(
-        constant["raw_signed_32"] == 1024
-        and constant["semantic_type"] == NUMERIC_TYPE_ANGLE
-        and any(item["source"] == "correlated-user-function-signature" for item in constant["evidence"])
-        for emission in chacs_numeric_json["emissions"]
-        for constant in emission["constants"]
-    ), "Cross-object angle evidence did not survive the numeric JSON export"
-    fixed_mod_start = math_multi.find("function int fixedangmod")
-    assert fixed_mod_start >= 0
-    fixed_mod_body = math_multi[fixed_mod_start:]
-    assert "if (angleValue > 1.0)" in fixed_mod_body
-    assert "angleValue %= 65536" in fixed_mod_body
-    assert "angleValue %= -65536" in fixed_mod_body
-    assert "angleValue = angleValue + 65536" in fixed_mod_body
-
-    # The same expression is printed as an integer modulo in a function whose
-    # argument type has no independent fixed evidence: do not infer 0.5 solely
-    # from the raw literal 32768.
-    assert "abs((angleValue % 32768))" in math_text
 
 
 def run_gdcc_thingcountdirect_argument_tests() -> None:
@@ -88902,7 +88596,7 @@ def run_acc_angle_byte_shift_tests() -> None:
 
 def run_library_filename_fallback_tests() -> None:
     """A library object with an unusual filename must get a legal placeholder."""
-    assert _filename_derived_library_name("source for mugshits uwu.o") == "source_for_mugshits_uwu"
+    assert _filename_derived_library_name("source for unusual library.o") == "source_for_unusual_library"
     assert _filename_derived_library_name("!!!.o") == "ACS_LIBRARY"
     assert _filename_derived_library_name("ordinary-library.v2.o") == "ordinary-library.v2"
 
@@ -88911,8 +88605,8 @@ def run_self_tests() -> None:
     """Run the built-in regression and invariant checks.
     Tests cover binary decoding, expression/Fixed formatting, array and CFG
     recovery, database contracts, localization, and other deterministic
-    helpers. Real-object fixture checks are conditional on fixture files being
-    present; the routine does not invoke ACC compilation."""
+    helpers. Regression inputs are synthetic and the routine does not invoke
+    ACC compilation or load third-party project objects."""
     run_gdcc_thingcountdirect_argument_tests()
     # These ACC-only regressions do not require the optional GDCC database.
     # Run them first so their results remain available even when the guarded
@@ -90594,7 +90288,7 @@ def run_self_tests() -> None:
  special -  45 : ANEA            (2,5) ; // ACS_NamedExecuteAlways
  special -  50 : Dist            (2) ; // VectorLength
  special    72 : TTXY            (4) ; // ThrustThing
- special -  73 : CheckQcdeModule (1) ; // ancient Chinese secret
+ special -  73 : CheckModuleFeature (1) ; // synthetic parser test
  special   102 : CPN             (0) ; // ConsolePlayerNumber
  special   128 : TTZ             (4) ; // ThrustThingZ
  special - 114 : IsZandronum     (1) ; // GetPlayerAccountName
@@ -90608,7 +90302,7 @@ def run_self_tests() -> None:
     assert (abbreviated_db.builtin(44).min_args, abbreviated_db.builtin(44).max_args) == (1, 5)
     assert abbreviated_db.builtin(45).name == "ANEA"
     assert abbreviated_db.builtin(50).name == "Dist"
-    assert abbreviated_db.builtin(73).name == "CheckQcdeModule"
+    assert abbreviated_db.builtin(73).name == "CheckModuleFeature"
     assert abbreviated_db.builtin(114).name == "IsZandronum"
     assert abbreviated_db.line_special(72).name == "TTXY"
     assert abbreviated_db.line_special(102).name == "CPN"
@@ -90625,13 +90319,13 @@ def run_self_tests() -> None:
         source_dir = source_root / "Scripts"
         object_dir.mkdir()
         source_dir.mkdir()
-        object_path = object_dir / "Ability.o"
+        object_path = object_dir / "source_isolation.o"
         object_path.write_bytes(b"ACS\x00" + struct.pack("<I", 12) + b"\x00" * 8)
-        (source_dir / "Ability.acs").write_text(
-            '#include "AACS.acs"\nscript "AbilityProbe" (void) { IsZandronum(true); }\n',
+        (source_dir / "source_isolation.acs").write_text(
+            '#include "synthetic_include.acs"\nscript "SourceIsolationProbe" (void) { IsZandronum(true); }\n',
             encoding="utf-8",
         )
-        (source_dir / "AACS.acs").write_text(
+        (source_dir / "synthetic_include.acs").write_text(
             'special - 114 : SourceOnlyAliasMustNotBeUsed (1);\n', encoding="utf-8"
         )
         source_independent_db = ACCDatabase.from_zspecial_text(
@@ -91933,7 +91627,7 @@ case ASCF_GetSkinProperty: {
     assert "(2000 + playerIndex)" in restore_maxplayers_loop_bounds(
         'function void f(void)\n{\n'
         '    for (playerIndex = 0; playerIndex < 64; playerIndex++)\n'
-        '        if (!PlayerInGame(playerIndex)) CheckActorInventory((2000 + playerIndex), "Bot");\n'
+        '        if (!PlayerInGame(playerIndex)) CheckActorInventory((2000 + playerIndex), "ProbeItem");\n'
         '}\n'
     )
     assert _has_variable_loop_bound("local_1 < (4 - arg0)", "local_1")
@@ -91981,7 +91675,7 @@ case ASCF_GetSkinProperty: {
 
     # SPAWNPROJECTILE is a dedicated stack P-code rather than CALLFUNC. Its
     # second source argument is a projectile class string and can prove that
-    # a function parameter is `str` (for example ProjInt_Brute's ptype).
+    # a function parameter is `str` (for example a projectile-class parameter).
     spawn_projectile_string_test = [
         Instruction(0, 0, "PUSHSCRIPTVAR", [0], b""),  # source TID: int
         Instruction(1, 0, "PUSHSCRIPTVAR", [1], b""),  # class name: str
@@ -92009,7 +91703,7 @@ case ASCF_GetSkinProperty: {
 
     # Script declarations must follow ACC grammar. Ordinary typed scripts
     # (OPEN/ENTER/RESPAWN/...) do not take a `(void)` parameter list.
-    assert format_script_header('"WeaponStart2"', 4, 0, []) == 'script "WeaponStart2" ENTER'
+    assert format_script_header('"EnterStartup"', 4, 0, []) == 'script "EnterStartup" ENTER'
     assert format_script_header('"MapStart"', 1, 0, []) == 'script "MapStart" OPEN'
     assert format_script_header('"Respawn"', 2, 0, []) == 'script "Respawn" RESPAWN'
     assert format_script_header('"Normal"', 0, 0, []) == 'script "Normal" (void)'
@@ -92548,7 +92242,7 @@ case ASCF_GetSkinProperty: {
         (random_direct_positive, "fixed 8.0"),
     ):
         direct_warning = possible_fixed_literal_warning(
-            direct_constant, region="QCDE_IntruderLoop",
+            direct_constant, region="RandomCoordinateProbe",
             expression="spawnY = (GetActorX(0) + Random(-524288, 524288));",
             context="assignment to spawnY",
             all_constants=(random_direct_negative, random_direct_positive),
@@ -92577,10 +92271,10 @@ case ASCF_GetSkinProperty: {
     # context to warn about each ambiguous bound, even if the additive local
     # variable itself has no independently inferred Fixed type. Keep every
     # raw immediate unchanged: this test authorizes diagnostics only.
-    bloodied_hud_random_expression = (
+    hud_random_fixed_expression = (
         "local_6 + Random(Random(-13107, 2621), Random(-2621, 13107))"
     )
-    bloodied_hud_random_constants = (
+    hud_random_fixed_constants = (
         NumericConstant(raw_value=-13107, semantic_type=NUMERIC_TYPE_UNKNOWN, confidence=0.0,
                         instruction_offset=0x1F2, opcode="RANDOMDIRECT"),
         NumericConstant(raw_value=2621, semantic_type=NUMERIC_TYPE_UNKNOWN, confidence=0.0,
@@ -92594,24 +92288,24 @@ case ASCF_GetSkinProperty: {
         -13107: "fixed -0.2", 2621: "fixed 0.04",
         -2621: "fixed -0.04", 13107: "fixed 0.2",
     }
-    for direct_constant in bloodied_hud_random_constants:
+    for direct_constant in hud_random_fixed_constants:
         direct_warning = possible_fixed_literal_warning(
-            direct_constant, region="QCDE_Blood_CLIENTSIDE",
-            expression=bloodied_hud_random_expression,
+            direct_constant, region="HudRandomFixedArgumentProbe",
+            expression=hud_random_fixed_expression,
             context="HudMessageBold argument 3",
-            all_constants=bloodied_hud_random_constants,
+            all_constants=hud_random_fixed_constants,
         )
         assert direct_warning is not None, direct_constant
         assert expected_hud_random_fixed[direct_constant.raw_value] in direct_warning.possible_source_spellings, direct_warning
     assert possible_fixed_literal_warning(
-        bloodied_hud_random_constants[0], region="RandomIntegerOnlyProbe",
-        expression=bloodied_hud_random_expression, context="Random call",
-        all_constants=bloodied_hud_random_constants,
+        hud_random_fixed_constants[0], region="RandomIntegerOnlyProbe",
+        expression=hud_random_fixed_expression, context="Random call",
+        all_constants=hud_random_fixed_constants,
     ) is None
     assert possible_fixed_literal_warning(
-        bloodied_hud_random_constants[0], region="HudIntegerArgumentProbe",
-        expression=bloodied_hud_random_expression, context="HudMessageBold argument 1",
-        all_constants=bloodied_hud_random_constants,
+        hud_random_fixed_constants[0], region="HudIntegerArgumentProbe",
+        expression=hud_random_fixed_expression, context="HudMessageBold argument 1",
+        all_constants=hud_random_fixed_constants,
     ) is None
 
     # A Random result can be assigned to a local and copied through branch
@@ -92791,23 +92485,23 @@ case ASCF_GetSkinProperty: {
 
     # A TID variable elsewhere in a comparison must not suppress a separate
     # Fixed-distance candidate in the other arithmetic operand.
-    totem_fixed_distance = NumericConstant(
+    fixed_distance_probe_constant = NumericConstant(
         raw_value=1310720, semantic_type=NUMERIC_TYPE_UNKNOWN, confidence=0.0,
         instruction_offset=0x4E63, opcode="PUSHNUMBER",
         evidence=(NumericTypeEvidence("pcode-immediate", "raw P-code", 1.0),),
     )
-    totem_distance_expression = (
+    fixed_distance_probe_expression = (
         "deltaZ = !(!((GetActorZ(actorTargetTID) < "
         "(GetActorZ(0) - 1310720))));"
     )
-    totem_distance_warning = possible_fixed_literal_warning(
-        totem_fixed_distance, region="QCDE_TotemAttacks",
-        expression=totem_distance_expression, context="assignment to deltaZ",
+    fixed_distance_probe_warning = possible_fixed_literal_warning(
+        fixed_distance_probe_constant, region="FixedDistanceProbe",
+        expression=fixed_distance_probe_expression, context="assignment to deltaZ",
     )
-    assert totem_distance_warning is not None, totem_distance_warning
-    assert "fixed 20.0" in totem_distance_warning.possible_source_spellings
+    assert fixed_distance_probe_warning is not None, fixed_distance_probe_warning
+    assert "fixed 20.0" in fixed_distance_probe_warning.possible_source_spellings
     assert not _literal_occurrence_has_tid_or_index_role(
-        totem_distance_expression, 1310720
+        fixed_distance_probe_expression, 1310720
     )
 
     # The exact TID-base arithmetic remains an Integer-role suppression, while
@@ -92833,7 +92527,7 @@ case ASCF_GetSkinProperty: {
         evidence=(NumericTypeEvidence("pcode-immediate", "raw P-code", 1.0),),
     )
     warning_98304 = possible_fixed_literal_warning(
-        possible_98304, region="ABILITIS",
+        possible_98304, region="NumericRoleProbe",
         expression="local_4 = ((local_2 * 98304) / 65536);",
         context="assignment to local_4",
     )
@@ -92895,7 +92589,7 @@ case ASCF_GetSkinProperty: {
         ),
     )
     warning_1966080 = possible_fixed_literal_warning(
-        possible_1966080, region="ABILITIS",
+        possible_1966080, region="NumericRoleProbe",
         expression="spawnZ = GetActorZ(0) + 1966080 + local_3;",
         context="assignment to spawnZ",
     )
@@ -92908,7 +92602,7 @@ case ASCF_GetSkinProperty: {
         evidence=(NumericTypeEvidence("pcode-immediate", "raw P-code", 1.0),),
     )
     warning_327680 = possible_fixed_literal_warning(
-        possible_327680, region="ABILITIS",
+        possible_327680, region="NumericRoleProbe",
         expression="inventoryCount2 = ((inventoryCount2 * FixedSqrt(PlayerCount() * 2.0)) / 327680);",
         context="assignment to inventoryCount2",
     )
@@ -92921,12 +92615,12 @@ case ASCF_GetSkinProperty: {
         evidence=(NumericTypeEvidence("hud-message-signature", "HudMessageBold argument 1 is an integer message ID", 1.0),),
     )
     assert possible_fixed_literal_warning(
-        explicit_integer_literal, region="ABILITIS",
+        explicit_integer_literal, region="NumericRoleProbe",
         expression="HudMessageBold(s:\"A\"; HUDMSG_FADEOUT, 3244, CR_UNTRANSLATED, 700.0, 911.0, 0.18, 0.2);",
         context="HudMessageBold call",
     ) is None
     assert possible_fixed_literal_warning(
-        possible_98304, region="ABILITIS",
+        possible_98304, region="NumericRoleProbe",
         expression="local_0 |= 98304;", context="compound assignment",
     ) is None
 
@@ -94899,12 +94593,12 @@ case ASCF_GetSkinProperty: {
     goto L_000030;
 L_000020:
 L_000030:
-    if (!((GetNetworkState() != NETSTATE_SERVER))) goto L_000040;
+    if (!(IsRemoteMode())) goto L_000040;
     DoAlert();
 L_000040:
     Done();
 }''')
-    assert "if ((playAlert) && (GetNetworkState() != NETSTATE_SERVER))" in short_circuit_and_guard
+    assert "if ((playAlert) && (IsRemoteMode()))" in short_circuit_and_guard
     assert "if (playAlert)" not in short_circuit_and_guard
     assert "DoAlert();" in short_circuit_and_guard
     assert "goto L_" not in short_circuit_and_guard
@@ -94915,13 +94609,13 @@ L_000040:
     goto L_000030;
 L_000020:
 L_000030:
-    if (CheckInventory("Class_Sarge")) goto L_000040;
-    ChargedSound();
+    if (CheckInventory("ProbeClass")) goto L_000040;
+    PlayFeedback();
 L_000040:
     Done();
 }''')
-    assert 'if ((playAlert) && (!CheckInventory("Class_Sarge")))' in short_circuit_and_not_guard
-    assert "ChargedSound();" in short_circuit_and_not_guard
+    assert 'if ((playAlert) && (!CheckInventory("ProbeClass")))' in short_circuit_and_not_guard
+    assert "PlayFeedback();" in short_circuit_and_not_guard
     assert "goto L_" not in short_circuit_and_not_guard
 
     # Some ACC versions place a WHILE's initial jump at the top and the loop
@@ -94992,31 +94686,31 @@ L_000040:
     acc_pretest_until = structure_pseudo_acs('''script "AccPretestUntil" (void)
 {
 L_000010:
-    if (counter >= 689) goto L_000090; // __ACS_BRANCH_IFGOTO__
-    if (counter >= hp) goto L_000030; // __ACS_BRANCH_IFGOTO__
-    SetFont("empty");
+    if (progress >= 689) goto L_000090; // __ACS_BRANCH_IFGOTO__
+    if (progress >= targetValue) goto L_000030; // __ACS_BRANCH_IFGOTO__
+    RecordState(1);
     goto L_000040;
 L_000030:
-    if (!(hp <= 50)) goto L_000050; // __ACS_BRANCH_IFNOTGOTO__
-    SetFont("under");
+    if (!(targetValue <= 50)) goto L_000050; // __ACS_BRANCH_IFNOTGOTO__
+    RecordState(2);
     goto L_000060;
 L_000050:
-    SetFont("full");
+    RecordState(3);
 L_000060:
 L_000040:
-    counter += 14;
+    progress += 14;
     goto L_000010;
 L_000090:
     Done();
 }''')
-    assert "until (counter >= 689)" in acc_pretest_until, acc_pretest_until
+    assert "until (progress >= 689)" in acc_pretest_until, acc_pretest_until
     # v407/v408 and the current renderer preserve this branch as a nested
     # IF/ELSE inside the UNTIL body. Do not require an else-if formatting
     # rewrite that the CFG structurer has never performed.
-    assert "if (counter >= hp)" in acc_pretest_until, acc_pretest_until
-    assert "if (!(hp <= 50))" in acc_pretest_until, acc_pretest_until
-    assert acc_pretest_until.index('SetFont("full");') < acc_pretest_until.index('SetFont("under");')
-    assert acc_pretest_until.index('SetFont("under");') < acc_pretest_until.index('SetFont("empty");')
+    assert "if (progress >= targetValue)" in acc_pretest_until, acc_pretest_until
+    assert "if (!(targetValue <= 50))" in acc_pretest_until, acc_pretest_until
+    assert acc_pretest_until.index("RecordState(3);") < acc_pretest_until.index("RecordState(2);")
+    assert acc_pretest_until.index("RecordState(2);") < acc_pretest_until.index("RecordState(1);")
     assert "for (" not in acc_pretest_until, acc_pretest_until
     assert "goto L_" not in acc_pretest_until, acc_pretest_until
 
@@ -95102,32 +94796,32 @@ L_000040:
     assert "Done();" in rotated_loop_shared_exit
     assert "goto L_" not in rotated_loop_shared_exit
 
-    # QCDE/Q-Zandronum regression: a short-circuit guard may share the same
+    # ACC control-flow regression: a short-circuit guard may share the same
     # post-loop address as the loop's false edge. The inner loop must remain
     # inside the outer IF instead of being emitted after an unresolved guard.
     acc_guarded_bottom_tested_loop = structure_pseudo_acs('''script "AccGuardedBottomTestedLoop" (void)
 {
-    if (networkOK) goto L_000010;
+    if (conditionA) goto L_000010;
     goto L_000020;
 L_000010:
 L_000020:
-    if (!inDemo) goto L_000030;
+    if (!conditionB) goto L_000030;
     goto L_000040;
 L_000030:
 L_000040:
-    if (!notFFA) goto L_000090;
-    AdjustCount();
+    if (!conditionC) goto L_000090;
+    PrepareLoop();
     goto L_000060;
 L_000050:
-    Spawn();
+    PerformLoopStep();
 L_000060:
-    if (count-- > 0) goto L_000050;
+    if (remaining-- > 0) goto L_000050;
 L_000090:
     AfterLoop();
 }''')
-    assert "if ((networkOK) && (!inDemo) && (notFFA))" in acc_guarded_bottom_tested_loop, acc_guarded_bottom_tested_loop
-    assert "while (count-- > 0)" in acc_guarded_bottom_tested_loop, acc_guarded_bottom_tested_loop
-    assert "Spawn();" in acc_guarded_bottom_tested_loop
+    assert "if ((conditionA) && (!conditionB) && (conditionC))" in acc_guarded_bottom_tested_loop, acc_guarded_bottom_tested_loop
+    assert "while (remaining-- > 0)" in acc_guarded_bottom_tested_loop, acc_guarded_bottom_tested_loop
+    assert "PerformLoopStep();" in acc_guarded_bottom_tested_loop
     assert "AfterLoop();" in acc_guarded_bottom_tested_loop
     assert "TODO:" not in acc_guarded_bottom_tested_loop
     assert "goto L_" not in acc_guarded_bottom_tested_loop
@@ -95169,146 +94863,58 @@ L_000090:
     qz_guarded_true_loop_folded_exit = structure_pseudo_acs('''script "QZGuardedTrueLoopFoldedExit" (void)
 {
 L_000100:
-    if ((dead) || (!tidUsed)) goto L_000900; // __ACS_BRANCH_IFGOTO__
-    if (!userButtonPressed) goto L_000130; // __ACS_BRANCH_IFNOTGOTO__
-    extraAbilityData[player] = Timer();
+    if ((guardA) || (!resourceReady)) goto L_000900; // __ACS_BRANCH_IFGOTO__
+    if (!optionEnabled) goto L_000130; // __ACS_BRANCH_IFNOTGOTO__
+    auxiliaryData[itemIndex] = ReadClock();
     goto L_000900;
 L_000130:
-    if ((networkState != NETSTATE_SERVER) && attackPressed) goto L_000150; // __ACS_BRANCH_IFGOTO__
+    if ((modeValue != MODE_SPECIAL) && actionRequested) goto L_000150; // __ACS_BRANCH_IFGOTO__
     goto L_000160;
 L_000150:
-    NotifyDroneChargeUp(tid);
+    NotifyAction(itemIndex);
 L_000160:
-    UpdateDrone();
+    UpdateState();
     Delay(1);
     goto L_000100;
 L_000900:
-    CleanupDrone();
+    CleanupState();
 }''')
-    assert "while (!((dead) || (!tidUsed)))" in qz_guarded_true_loop_folded_exit, qz_guarded_true_loop_folded_exit
-    assert "extraAbilityData[player] = Timer();" in qz_guarded_true_loop_folded_exit
+    assert "while (!((guardA) || (!resourceReady)))" in qz_guarded_true_loop_folded_exit, qz_guarded_true_loop_folded_exit
+    assert "auxiliaryData[itemIndex] = ReadClock();" in qz_guarded_true_loop_folded_exit
     assert "break;" in qz_guarded_true_loop_folded_exit
     assert "Delay(1);" in qz_guarded_true_loop_folded_exit
-    assert "CleanupDrone();" in qz_guarded_true_loop_folded_exit
+    assert "CleanupState();" in qz_guarded_true_loop_folded_exit
     assert "TODO: unresolved control-flow transfer" not in qz_guarded_true_loop_folded_exit
     assert "goto L_" not in qz_guarded_true_loop_folded_exit
 
-    # ORBB_DroneViewEnter regression, reconstructed from the complete failing
-    # output supplied for this bug. Its loop guard and early BT_USER1 BREAK use
-    # distinct forward exit labels; both labels converge through unconditional
-    # GOTO trampolines to the same drone-cleanup block. v288 required a single
-    # shared label and therefore emitted an IF/ELSE plus unresolved transfers.
-    orbb_drone_view_multi_exit_loop = structure_pseudo_acs('''
-script "ORBB_DroneViewEnter" (void)
+    # Synthetic shared-exit regression: the loop guard and an early body exit
+    # use different forward labels, both routed through GOTO trampolines to a
+    # common cleanup block. This is intentionally a small hand-authored CFG,
+    # not source copied from a game project.
+    shared_exit_loop = structure_pseudo_acs('''script "SharedExitLoop" (void)
 {
-    int angleStep, tid1, tid2, actorAngle1, actorAngle2, actorPitch1, actorPitch2, buttons1, buttons2, local_9, lookupTarget1, local_11, local_12, lookupTarget2, local_14, lookupTarget3;
-    angleStep = PlayerNumber();
-    tid1 = (angleStep + 1000);
-    tid2 = (7592 + angleStep);
-    GiveInventory("OrbbDroneEnter", 1);
-    SetNetworkReplicationFlags(NETREP_SKIPOWNER);
-    SetPlayerProperty(0, true, PROP_TOTALLYFROZEN);
-    ChangeCamera(tid2);
-    GiveInventory("UsingDrone", 1);
-    SetNetworkReplicationFlags(0);
-    ACS_NamedExecuteWithResult("ORBB_TunnelVision", tid2);
-    SetActivator(tid2);
-    GiveInventory("OrbbDroneEnterDrone", 1);
-    GiveInventory("UsingDrone", 1);
-    actorAngle1 = GetActorAngle(tid1);
-    actorAngle2 = GetActorAngle(tid2);
-    actorPitch1 = GetActorPitch(tid1);
-    actorPitch2 = GetActorPitch(tid2);
-    buttons1 = GetPlayerInput(angleStep, INPUT_BUTTONS);
-    buttons2 = buttons1;
-    local_9 = 0;
-    lookupTarget1 = 0;
-    local_11 = 0;
-    local_12 = 0;
-    lookupTarget2 = 0;
-    local_14 = 0;
-    lookupTarget3 = 0;
-L_0042DF:
-    if ((CheckInventory("ImDead")) || (!IsTIDUsed(tid2))) goto L_004500; // __ACS_BRANCH_IFGOTO__
-    buttons1 = buttons2;
-    buttons2 = GetPlayerInput(angleStep, INPUT_BUTTONS);
-    if (!(((buttons2 & BT_USER1)) && (!(buttons1 & BT_USER1)))) goto L_004310; // __ACS_BRANCH_IFNOTGOTO__
-    extraabilitydata[angleStep] = Timer();
-    goto L_004520;
-L_004310:
-    if (!((((GetNetworkState() != NETSTATE_SERVER)) && ((buttons2 & BT_ATTACK))) && (!(buttons1 & BT_ATTACK)))) goto L_004340; // __ACS_BRANCH_IFNOTGOTO__
-    goto L_004330;
-L_004330:
-    NamedRequestScriptPuke("ORBB_NotifyDroneChargeUp", tid2);
-L_004340:
-    if (GetNetworkState() == NETSTATE_SERVER) goto L_004490; // __ACS_BRANCH_IFGOTO__
-L_004360:
-    actorAngle2 += GetPlayerInput(angleStep, INPUT_YAW);
-    actorPitch2 -= GetPlayerInput(angleStep, INPUT_PITCH);
-    if (actorPitch2 > 0.25) actorPitch2 = 0.25;
-    if (actorPitch2 < -0.25) actorPitch2 = -0.25;
-    local_9 = FixedMul(GetActorVelX(tid2), 0.8);
-    local_12 = FixedMul(GetActorVelY(tid2), 0.8);
-    local_14 = FixedMul(GetActorVelZ(tid2), 0.8);
-    lookupTarget1 = 0;
-    lookupTarget2 = 0;
-    lookupTarget3 = 0;
-    if (buttons2 & BT_FORWARD) lookupTarget1 += 4.0;
-    if (buttons2 & BT_BACK) lookupTarget1 -= 4.0;
-    if (buttons2 & BT_MOVERIGHT) lookupTarget2 += 4.0;
-    if (buttons2 & BT_MOVELEFT) lookupTarget2 -= 4.0;
-    if (buttons2 & BT_MOVEUP) lookupTarget3 += 4.0;
-    if (buttons2 & BT_MOVEDOWN) lookupTarget3 -= 4.0;
-    if ((((lookupTarget1 != 0)) && ((lookupTarget2 != 0))) && (lookupTarget3 != 0)) { lookupTarget1 = FixedMul(lookupTarget1, 0.5); lookupTarget2 = FixedMul(lookupTarget2, 0.5); lookupTarget3 = FixedMul(lookupTarget3, 0.5); } else if (((lookupTarget1 != 0)) && (lookupTarget2 != 0)) { lookupTarget1 = FixedMul(lookupTarget1, 0.71); lookupTarget2 = FixedMul(lookupTarget2, 0.71); } else if (((lookupTarget1 != 0)) && (lookupTarget3 != 0)) { lookupTarget1 = FixedMul(lookupTarget1, 0.71); lookupTarget3 = FixedMul(lookupTarget3, 0.71); } else if (((lookupTarget2 != 0)) && (lookupTarget3 != 0)) { lookupTarget2 = FixedMul(lookupTarget2, 0.71); lookupTarget3 = FixedMul(lookupTarget3, 0.71); }
-    local_11 = lookupTarget1;
-    lookupTarget1 = FixedMul(lookupTarget1, Cos(actorPitch2)) + FixedMul(lookupTarget3, Sin(actorPitch2));
-    lookupTarget3 = FixedMul(local_11, -Sin(actorPitch2)) + FixedMul(lookupTarget3, Cos(actorPitch2));
-    local_11 = lookupTarget1;
-    lookupTarget1 = FixedMul(lookupTarget1, Cos(actorAngle2)) + FixedMul(lookupTarget2, Sin(actorAngle2));
-    lookupTarget2 = FixedMul(local_11, Sin(actorAngle2)) + FixedMul(lookupTarget2, -Cos(actorAngle2));
-    SetActorVelocity(tid2, local_9 + lookupTarget1, local_12 + lookupTarget2, local_14 + lookupTarget3, false, false);
-    SetActorAngle(tid2, actorAngle2);
-    SetActorPitch(tid2, actorPitch2);
-    if (GetNetworkState() == NETSTATE_CLIENT) NamedRequestScriptPuke("ORBB_ReplicateDronePos", GetActorX(tid2), GetActorY(tid2), GetActorZ(tid2));
-    if (GetNetworkState() == NETSTATE_CLIENT) NamedRequestScriptPuke("ORBB_ReplicateDroneAngle", actorAngle2, actorPitch2);
-L_004490:
+L_000100:
+    if (!active) goto L_000900; // __ACS_BRANCH_IFNOTGOTO__
+    if (!stopRequested) goto L_000110; // __ACS_BRANCH_IFNOTGOTO__
+    goto L_000920;
+L_000110:
+    Work();
     Delay(1);
-    goto L_0042DF;
-L_004500:
-    goto L_0045F0;
-L_004520:
-    goto L_0045F0;
-L_0045F0:
-    SetActorVelocity(tid2, 0.0, 0.0, 0.0, false, false);
-    if (GetNetworkState() == NETSTATE_CLIENT) NamedRequestScriptPuke("ORBB_ReplicateDronePos", GetActorX(tid2), GetActorY(tid2), GetActorZ(tid2));
-    SetActivator(tid1);
-    SetActorAngle(tid1, actorAngle1);
-    SetActorPitch(tid1, actorPitch1);
-    ACS_NamedExecuteWithResult("ORBB_DroneViewExit", 0);
-    if (GetNetworkState() == NETSTATE_CLIENT) NamedRequestScriptPuke("ORBB_DroneViewExitServer");
-}
-
-''')
-    assert "while (!((CheckInventory(\"ImDead\")) || (!IsTIDUsed(tid2))))" in orbb_drone_view_multi_exit_loop, orbb_drone_view_multi_exit_loop
-    assert "extraabilitydata[angleStep] = Timer();" in orbb_drone_view_multi_exit_loop
-    assert orbb_drone_view_multi_exit_loop.count("break;") == 1, orbb_drone_view_multi_exit_loop
-    assert "Delay(1);" in orbb_drone_view_multi_exit_loop
-    assert "SetActorVelocity(tid2, 0.0, 0.0, 0.0, false, false);" in orbb_drone_view_multi_exit_loop
-    assert "TODO:" not in orbb_drone_view_multi_exit_loop
-    assert "goto L_" not in orbb_drone_view_multi_exit_loop
-    assert orbb_drone_view_multi_exit_loop.count("else if") >= 3, orbb_drone_view_multi_exit_loop
-    for required_movement_assignment in (
-        "lookupTarget1 = FixedMul(lookupTarget1, 0.5);",
-        "lookupTarget2 = FixedMul(lookupTarget2, 0.5);",
-        "lookupTarget3 = FixedMul(lookupTarget3, 0.5);",
-        "lookupTarget1 = FixedMul(lookupTarget1, 0.71);",
-        "lookupTarget2 = FixedMul(lookupTarget2, 0.71);",
-        "lookupTarget3 = FixedMul(lookupTarget3, 0.71);",
-    ):
-        assert required_movement_assignment in orbb_drone_view_multi_exit_loop, orbb_drone_view_multi_exit_loop
-    orbb_loop_open = orbb_drone_view_multi_exit_loop.index("while (")
-    orbb_cleanup = orbb_drone_view_multi_exit_loop.index("SetActorVelocity(tid2, 0.0, 0.0, 0.0, false, false);")
-    assert orbb_loop_open < orbb_cleanup, orbb_drone_view_multi_exit_loop
+    goto L_000100;
+L_000900:
+    goto L_000990;
+L_000920:
+    goto L_000990;
+L_000990:
+    Cleanup();
+}''')
+    assert "while (active)" in shared_exit_loop, shared_exit_loop
+    assert "if (stopRequested)" in shared_exit_loop, shared_exit_loop
+    assert shared_exit_loop.count("break;") == 1, shared_exit_loop
+    assert "Work();" in shared_exit_loop
+    assert "Delay(1);" in shared_exit_loop
+    assert "Cleanup();" in shared_exit_loop
+    assert "goto L_" not in shared_exit_loop
 
     # Distinct forward exits must remain unresolved when they lead to
     # different observable cleanup instructions instead of a common exit.
@@ -95329,7 +94935,7 @@ L_000900:
 L_000920:
     CleanupB();
 L_000990:
-    ReturnFromDrone();
+    ReturnFromRoutine();
 }''')
     assert "while (" not in guarded_loop_distinct_cleanup, guarded_loop_distinct_cleanup
     assert "CleanupA();" in guarded_loop_distinct_cleanup
@@ -95357,117 +94963,117 @@ L_000900:
     assert "while (true)" not in qz_guarded_true_loop_nested_cycle
     assert "if (done) break;" not in qz_guarded_true_loop_nested_cycle
 
-    # Q-Zandronum's ORBB drone loop has an early exit from the header and a
+    # Q-Zandronum's guarded-loop pattern has an early exit from the header and a
     # second conditional BREAK inside the body. The exit label is shared by
     # both paths; preserve that edge while folding the header short-circuit.
     qz_while_true_multiple_breaks = structure_pseudo_acs('''script "QZWhileTrueMultipleBreaks" (void)
 {
 L_000001:
-    if (!dead) goto L_000010;
+    if (!continueRequested) goto L_000010;
     goto L_000020;
 L_000010:
 L_000020:
-    if (tidUsed) goto L_000030;
+    if (resourceAvailable) goto L_000030;
     goto L_000090;
 L_000030:
-    if (oldButton) goto L_000040;
-    SetExtra();
+    if (optionSelected) goto L_000040;
+    SetProbeFlag();
     goto L_000090;
 L_000040:
-    Work();
+    PerformWork();
     Delay(1);
     goto L_000001;
 L_000090:
     Cleanup();
 }''')
-    assert "while ((!dead) && (tidUsed))" in qz_while_true_multiple_breaks, qz_while_true_multiple_breaks
-    assert "if (!oldButton)" in qz_while_true_multiple_breaks
-    assert "SetExtra();" in qz_while_true_multiple_breaks
+    assert "while ((!continueRequested) && (resourceAvailable))" in qz_while_true_multiple_breaks, qz_while_true_multiple_breaks
+    assert "if (!optionSelected)" in qz_while_true_multiple_breaks
+    assert "SetProbeFlag();" in qz_while_true_multiple_breaks
     assert "break;" in qz_while_true_multiple_breaks
     assert "Cleanup();" in qz_while_true_multiple_breaks
     assert "TODO:" not in qz_while_true_multiple_breaks
     assert "goto L_" not in qz_while_true_multiple_breaks
 
-    # DurandalArmor regression: a bottom-tested short-circuit condition is the
+    # Nested guarded-loop regression: a bottom-tested short-circuit condition is the
     # back-edge of a WHILE nested under two guards. Fuse the AND only when the
     # earlier entry jump targets the test label and the back-edge alone enters
     # the body; then reconstruct both IFs and the loop.
     qz_nested_guarded_bottom_test = structure_pseudo_acs('''script "QZNestedGuardedBottomTest" (void)
 {
-    if (!(health >= maxHealth)) goto L_000090;
-    amount -= missing;
-    if (!(amount > 0)) goto L_000090;
+    if (!(currentValue >= targetValue)) goto L_000090;
+    remainingValue -= requiredValue;
+    if (!(remainingValue > 0)) goto L_000090;
     goto L_000020;
 L_000010:
-    GiveInventory("Armor", 1);
-    armorCount++;
+    GiveInventory("ProbeItem", 1);
+    itemCount++;
 L_000020:
-    if (CheckInventory("BasicArmor") < armorMax) goto L_000030;
+    if (CheckInventory("ProbeItem") < itemLimit) goto L_000030;
     goto L_000040;
 L_000030:
 L_000040:
-    if (armorCount < amount) goto L_000010;
+    if (itemCount < remainingValue) goto L_000010;
 L_000090:
     Done();
 }''')
-    assert "if (health >= maxHealth)" in qz_nested_guarded_bottom_test, qz_nested_guarded_bottom_test
-    assert "if (amount > 0)" in qz_nested_guarded_bottom_test, qz_nested_guarded_bottom_test
+    assert "if (currentValue >= targetValue)" in qz_nested_guarded_bottom_test, qz_nested_guarded_bottom_test
+    assert "if (remainingValue > 0)" in qz_nested_guarded_bottom_test, qz_nested_guarded_bottom_test
     assert "while ((CheckInventory(" in qz_nested_guarded_bottom_test, qz_nested_guarded_bottom_test
-    assert "armorCount < amount" in qz_nested_guarded_bottom_test
-    assert "GiveInventory(\"Armor\", 1);" in qz_nested_guarded_bottom_test
+    assert "itemCount < remainingValue" in qz_nested_guarded_bottom_test
+    assert "GiveInventory(\"ProbeItem\", 1);" in qz_nested_guarded_bottom_test
     assert "TODO:" not in qz_nested_guarded_bottom_test
     assert "goto L_" not in qz_nested_guarded_bottom_test
 
-    # Postal Mega regression: the pre-loop IF terminates in its true arm, while
+    # Guarded bottom-tested-loop regression: the pre-loop IF terminates in its true arm, while
     # the ELSE arm is a bottom-tested WHILE. Keep the original shared exit label
     # as an alias so the IF/ELSE join can still be reconstructed.
     qz_else_bottom_tested_while = structure_pseudo_acs('''script "QZElseBottomTestedWhile" (void)
 {
-    if (!(hp <= max)) goto L_000020;
-    Withdraw();
+    if (!(currentValue <= limitValue)) goto L_000020;
+    ApplyPrimaryAction();
     terminate;
     goto L_000090;
 L_000020:
     goto L_000040;
 L_000030:
     Delay(20);
-    Drain();
+    ApplyRepeatedAction();
 L_000040:
-    if (count-- > 0) goto L_000030;
+    if (remaining-- > 0) goto L_000030;
 L_000090:
     Done();
 }''')
-    # The renderer preserves the source predicate polarity (as v407/v408 do):
-    # the loop occupies the true arm of !(hp <= max), and Withdraw is in else.
+    # The renderer preserves the source predicate polarity: the loop occupies
+    # the true arm of the negated comparison, and the alternate action is in ELSE.
     # Validate that control-flow relationship rather than requiring an
     # equivalent but unimplemented condition-inversion/brace formatting pass.
-    assert "if (!(hp <= max))" in qz_else_bottom_tested_while, qz_else_bottom_tested_while
+    assert "if (!(currentValue <= limitValue))" in qz_else_bottom_tested_while, qz_else_bottom_tested_while
     assert "else" in qz_else_bottom_tested_while, qz_else_bottom_tested_while
-    assert "while (count-- > 0)" in qz_else_bottom_tested_while, qz_else_bottom_tested_while
-    assert qz_else_bottom_tested_while.index("while (count-- > 0)") < qz_else_bottom_tested_while.index("Withdraw();")
-    assert "Withdraw();" in qz_else_bottom_tested_while
-    assert "Drain();" in qz_else_bottom_tested_while
+    assert "while (remaining-- > 0)" in qz_else_bottom_tested_while, qz_else_bottom_tested_while
+    assert qz_else_bottom_tested_while.index("while (remaining-- > 0)") < qz_else_bottom_tested_while.index("ApplyPrimaryAction();")
+    assert "ApplyPrimaryAction();" in qz_else_bottom_tested_while
+    assert "ApplyRepeatedAction();" in qz_else_bottom_tested_while
     assert "TODO:" not in qz_else_bottom_tested_while
     assert "goto L_" not in qz_else_bottom_tested_while
 
-    # Hunter/Bitterman-style short-circuit guards must also retain the entire
+    # Multi-condition short-circuit guards must also retain the entire
     # following linear setup and loop inside the guard.
     qz_guarded_health_loop = structure_pseudo_acs('''script "QZGuardedHealthLoop" (void)
 {
-    if (!((networkState != NETSTATE_CLIENT))) goto L_000090;
-    if (InDemoMode()) goto L_000090;
-    ResetAmmo();
+    if (!featureEnabled) goto L_000090;
+    if (pauseRequested) goto L_000090;
+    PrepareState();
 L_000010:
-    if (!(GetActorProperty(0, APROP_HEALTH) > 0)) goto L_000090;
+    if (!(continueCondition())) goto L_000090;
     Delay(1);
     goto L_000010;
 L_000090:
     Done();
 }''')
-    assert "if (networkState != NETSTATE_CLIENT)" in qz_guarded_health_loop, qz_guarded_health_loop
-    assert "if (!InDemoMode())" in qz_guarded_health_loop, qz_guarded_health_loop
-    assert qz_guarded_health_loop.index("if (networkState") < qz_guarded_health_loop.index("if (!InDemoMode())") < qz_guarded_health_loop.index("ResetAmmo();")
-    assert "while (GetActorProperty(0, APROP_HEALTH) > 0)" in qz_guarded_health_loop, qz_guarded_health_loop
+    assert "if (featureEnabled)" in qz_guarded_health_loop, qz_guarded_health_loop
+    assert "if (!pauseRequested)" in qz_guarded_health_loop, qz_guarded_health_loop
+    assert qz_guarded_health_loop.index("if (featureEnabled)") < qz_guarded_health_loop.index("if (!pauseRequested)") < qz_guarded_health_loop.index("PrepareState();")
+    assert "while (continueCondition())" in qz_guarded_health_loop, qz_guarded_health_loop
     assert "TODO:" not in qz_guarded_health_loop
     assert "goto L_" not in qz_guarded_health_loop
 
@@ -95496,29 +95102,26 @@ L_000090:
     assert "goto L_" not in post_test_do_while
     assert "TODO: unresolved control-flow transfer" not in post_test_do_while
 
-    # A preceding IF join can share the DO header address. This is emitted by
-    # ACC when the last statement before a do-loop is a one-arm IF whose join
-    # is exactly the first instruction of the loop body. The forward IF edge
-    # must not be mistaken for a second post-test/back-edge; the loop still has
-    # one real repeat branch from its tail to the header.
-    post_test_do_while_after_if_joins = structure_pseudo_acs('''script "BotPurchaseDoWhileJoin" (void)
+    # A preceding conditional join can share the DO header address. The
+    # forward entry edge must not be mistaken for a second post-test/back-edge.
+    post_test_do_while_after_if_joins = structure_pseudo_acs('''script "PostTestLoopAfterConditionalJoin" (void)
 {
-    if (gotplant[arrayIndex]) goto L_000010;
-    maximum = 8;
+    if (firstReady[itemIndex]) goto L_000010;
+    limit = 8;
 L_000010:
-    if (gotbarracks[arrayIndex]) goto L_000020;
-    maximum = 2;
+    if (secondReady[itemIndex]) goto L_000020;
+    limit = 2;
 L_000020:
-    randomIndex = Random(0, maximum);
-    if (((!(gotbarracks[arrayIndex]) && botclassbardependencies[randomIndex]) || (!(gotplant[arrayIndex]) && botclassplantdependencies[randomIndex]) || (getcredits(PlayerNumber()) < botclasscosts[randomIndex]))) goto L_000020;
+    choiceIndex = Random(0, limit);
+    if (((!(secondReady[itemIndex]) && firstRequirement[choiceIndex]) || (!(firstReady[itemIndex]) && secondRequirement[choiceIndex]) || (choiceScore[choiceIndex] < minimumScore))) goto L_000020;
 L_000030:
-    ACS_ExecuteAlways(botclassnumbers[randomIndex], 0, arrayIndex);
+    ApplyChoice(choiceIndex, itemIndex);
 }''')
-    assert "if (!(gotplant[arrayIndex]))" in post_test_do_while_after_if_joins
-    assert "if (!(gotbarracks[arrayIndex]))" in post_test_do_while_after_if_joins
-    assert "do\n    {\n        randomIndex = Random(0, maximum);" in post_test_do_while_after_if_joins
-    assert "} while (((!(gotbarracks[arrayIndex])" in post_test_do_while_after_if_joins
-    assert "ACS_ExecuteAlways(botclassnumbers[randomIndex], 0, arrayIndex);" in post_test_do_while_after_if_joins
+    assert "if (!(firstReady[itemIndex]))" in post_test_do_while_after_if_joins
+    assert "if (!(secondReady[itemIndex]))" in post_test_do_while_after_if_joins
+    assert "do\n    {\n        choiceIndex = Random(0, limit);" in post_test_do_while_after_if_joins
+    assert "} while (((!(secondReady[itemIndex])" in post_test_do_while_after_if_joins
+    assert "ApplyChoice(choiceIndex, itemIndex);" in post_test_do_while_after_if_joins
     assert "TODO:" not in post_test_do_while_after_if_joins
     assert "goto L_" not in post_test_do_while_after_if_joins
 
@@ -95557,23 +95160,23 @@ L_000020:
     Delay(1);
     goto L_000030; // __ACS_BOOL_CONST_0__
 L_000010:
-    if (!(NeedRepair())) goto L_000020; // __ACS_BRANCH_IFNOTGOTO__
-    UpdateRepair();
+    if (!(conditionA())) goto L_000020; // __ACS_BRANCH_IFNOTGOTO__
+    ApplyActionA();
 L_000020:
-    if (NeedRefresh()) goto L_000028; // __ACS_BRANCH_IFGOTO__
-    RefreshState();
+    if (conditionB()) goto L_000028; // __ACS_BRANCH_IFGOTO__
+    ApplyActionB();
 L_000028:
     Delay(1);
 L_000030:
-    if (GetActorProperty(0, APROP_Health) > 0) goto L_000010; // __ACS_BRANCH_IFGOTO__
+    if (ShouldContinue()) goto L_000010; // __ACS_BRANCH_IFGOTO__
     terminate;
 }''')
     # The predicate is located after a multi-block body, so the established
     # renderer form is while (true) with an explicit predicate-controlled break
     # at the bottom. v407/v408 already emitted this semantically equivalent form.
     assert "while (true)" in rotated_multiblock, rotated_multiblock
-    assert "if (!(GetActorProperty(0, APROP_Health) > 0)) break;" in rotated_multiblock, rotated_multiblock
-    assert "UpdateRepair();" in rotated_multiblock and "RefreshState();" in rotated_multiblock
+    assert "if (!(ShouldContinue())) break;" in rotated_multiblock, rotated_multiblock
+    assert "ApplyActionA();" in rotated_multiblock and "ApplyActionB();" in rotated_multiblock
     assert "TODO: bytecode branch destination" not in rotated_multiblock, rotated_multiblock
     assert "goto L_000010" not in rotated_multiblock, rotated_multiblock
 
@@ -95623,14 +95226,14 @@ L_000030:
     # consume the compiler marker instead of reporting it as an unresolved jump.
     empty_else = structure_pseudo_acs('''script "EmptyElse" (void)
 {
-    if (!(CheckFlag(0, "ALWAYSFAST"))) goto L_000020;
-    SetActorFlag(0, "ALWAYSFAST", 0);
+    if (!(CheckFlag(0, "PROBE_FLAG"))) goto L_000020;
+    SetActorFlag(0, "PROBE_FLAG", 0);
     goto L_000020;
 L_000020:
-    Nope = 0;
+    probeValue = 0;
 }''', recover_acc_empty_else=True)
-    assert "if (CheckFlag(0, \"ALWAYSFAST\"))" in empty_else, empty_else
-    assert "} else {" in empty_else and "Nope = 0;" in empty_else, empty_else
+    assert "if (CheckFlag(0, \"PROBE_FLAG\"))" in empty_else, empty_else
+    assert "} else {" in empty_else and "probeValue = 0;" in empty_else, empty_else
     assert "TODO" not in empty_else and "goto L_" not in empty_else, empty_else
 
     # Inline numeric warnings must not prevent the IF/ELSE structurer from
@@ -95660,20 +95263,20 @@ L_000030:
     # both leaf emissions have the rendered expression ``5242``.
     hud_first_warning = NumericDiagnosticRecord(
         code="possible-fixed-literal", message="candidate", raw_value=5242,
-        instruction_offset=0x42, region="sentrydroidhud", expression="5242",
+        instruction_offset=0x42, region="HudWarningProbe", expression="5242",
         context="HudMessage argument 5",
         possible_source_spellings=("int 5242", "fixed 0.08"),
     )
     hud_second_warning = NumericDiagnosticRecord(
         code="possible-fixed-literal", message="candidate", raw_value=5242,
-        instruction_offset=0x11E, region="sentrydroidhud", expression="5242",
+        instruction_offset=0x11E, region="HudWarningProbe", expression="5242",
         context="HudMessage argument 5",
         possible_source_spellings=("int 5242", "fixed 0.08"),
     )
     hud_first_call = 'HudMessage(s:"A"; HUDMSG_LAYER_UNDERHUD, 12600, CR_WHITE, 640.0, 480.0, 5242, 1.0);'
     hud_second_call = 'HudMessage(s:hudText; HUDMSG_NOTWITHFULLMAP, 13200, CR_WHITE, 320.0, 390.0, 5242, 1.0);'
     hud_source_with_later_warning = (
-        'function void sentrydroidhud()\n{\n'
+        'function void HudWarningProbe()\n{\n'
         '    if (value2)\n    {\n'
         f'        {hud_first_call}\n'
         '    }\n'
@@ -95683,17 +95286,17 @@ L_000030:
     )
     hud_emissions = [
         NumericEmissionRecord(
-            region="sentrydroidhud", context="HudMessage argument 5",
+            region="HudWarningProbe", context="HudMessage argument 5",
             rendered_expression="5242", semantic_type=NUMERIC_TYPE_INTEGER,
             diagnostics=(hud_first_warning,),
         ),
         NumericEmissionRecord(
-            region="sentrydroidhud", context="HudMessage argument 5",
+            region="HudWarningProbe", context="HudMessage argument 5",
             rendered_expression="5242", semantic_type=NUMERIC_TYPE_INTEGER,
             diagnostics=(hud_second_warning,),
         ),
         NumericEmissionRecord(
-            region="sentrydroidhud", context="HudMessage call",
+            region="HudWarningProbe", context="HudMessage call",
             rendered_expression=hud_second_call, semantic_type=NUMERIC_TYPE_UNKNOWN,
             diagnostics=(hud_second_warning,),
         ),
@@ -95770,17 +95373,17 @@ L_000020:
     assert "goto L_" not in ambiguous_loop and "L_000" not in ambiguous_loop
     assert "TODO: unresolved control-flow transfer" not in ambiguous_loop
 
-    # Recover the GetSpawnMode2 loop shape after forward branches are turned
+    # Recover a guarded input-loop shape after forward branches are turned
     # into nested if-blocks. The back-edge must become a while, not remain as
     # an address-based transfer in the visible pseudo source.
-    wrapped_loop = structure_pseudo_acs('''script "GetSpawnMode2" ENTER
+    wrapped_loop = structure_pseudo_acs('''script "GuardedInputLoop" ENTER
 {
 L_00026A:
-    if (!((GetCVar("Tier_Choose") == 0))) goto L_000090;
-    if (!(GetCVar("Tier_Choose") != 0)) goto L_000030;
+    if (!((GetCVar("mode_option") == 0))) goto L_000090;
+    if (!(GetCVar("mode_option") != 0)) goto L_000030;
     terminate;
 L_000030:
-    if (!(playerInput & 4)) goto L_000060;
+    if (!(inputFlags & 4)) goto L_000060;
     terminate;
 L_000060:
     Delay(1);
@@ -95788,7 +95391,7 @@ L_000060:
 L_000090:
     terminate;
 }''')
-    assert "while (GetCVar(\"Tier_Choose\") == 0)" in wrapped_loop
+    assert "while (GetCVar(\"mode_option\") == 0)" in wrapped_loop
     assert "goto L_" not in wrapped_loop and "L_00026A:" not in wrapped_loop
     assert "Delay(1);" in wrapped_loop and "terminate;" in wrapped_loop
 
@@ -95845,7 +95448,7 @@ L_000030:
 
     # A tail decrement that is the last top-level statement may be moved into
     # a FOR header only when no continue can bypass it. This recovers the
-    # common `for (; i >= 0; i--)` form used by SCORBORD without changing
+    # common `for (; i >= 0; i--)` form without changing
     # the runtime behavior of a genuine WHILE with an early continue.
     tail_update_for = structure_pseudo_acs('''script "TailUpdateFor" (void)
 {
@@ -95960,81 +95563,80 @@ L_000030:
     # the loop header; the preceding CONTINUE and all statements remain intact.
     for_with_continue_and_trailing_break = structure_pseudo_acs('''script "ForWithContinueAndTrailingBreak" (void)
 {
-    numberValue = 0;
-    inventoryClass = "";
-    loopCounter = 0;
+    resultValue = 0;
+    entryLabel = "";
+    itemIndex = 0;
 L_000001:
-    if (loopCounter < 30) goto L_000020;
+    if (itemIndex < 30) goto L_000020;
     goto L_000030;
 L_000010:
-    loopCounter++;
+    itemIndex++;
     goto L_000001;
 L_000020:
-    if (CheckWeapon(GetClassItemName(loopCounter, 0))) goto L_000028;
+    if (IsEligible(GetEntryLabel(itemIndex))) goto L_000028;
     goto L_000010;
 L_000028:
-    inventoryClass = GetClassItemName(loopCounter, 0);
-    numberValue = classes[loopCounter][1] / 4;
-    if (!(numberValue < 25)) goto L_000029;
-    numberValue = 25;
+    entryLabel = GetEntryLabel(itemIndex);
+    resultValue = entryValues[itemIndex][1] / 4;
+    if (!(resultValue < 25)) goto L_000029;
+    resultValue = 25;
 L_000029:
     goto L_000030;
 L_000030:
-    if ((loopCounter >= 30) || (loopCounter == 16)) goto L_000040;
-    ContinueAfterLoop();
+    if ((itemIndex >= 30) || (itemIndex == 16)) goto L_000040;
+    CompleteSearch();
 L_000040:
     Done();
 }''')
-    assert "for (loopCounter = 0; loopCounter < 30; loopCounter++)" in for_with_continue_and_trailing_break, for_with_continue_and_trailing_break
-    assert "if (!(CheckWeapon(GetClassItemName(loopCounter, 0)))) continue;" in for_with_continue_and_trailing_break, for_with_continue_and_trailing_break
-    assert "numberValue = classes[loopCounter][1] / 4;" in for_with_continue_and_trailing_break
-    assert "if (numberValue < 25)" in for_with_continue_and_trailing_break
+    assert "for (itemIndex = 0; itemIndex < 30; itemIndex++)" in for_with_continue_and_trailing_break, for_with_continue_and_trailing_break
+    assert "if (!(IsEligible(GetEntryLabel(itemIndex)))) continue;" in for_with_continue_and_trailing_break, for_with_continue_and_trailing_break
+    assert "resultValue = entryValues[itemIndex][1] / 4;" in for_with_continue_and_trailing_break
+    assert "if (resultValue < 25)" in for_with_continue_and_trailing_break
     assert "        break;" in for_with_continue_and_trailing_break
-    assert "if (!((loopCounter >= 30) || (loopCounter == 16)))" in for_with_continue_and_trailing_break
-    assert "ContinueAfterLoop();" in for_with_continue_and_trailing_break
+    assert "if (!((itemIndex >= 30) || (itemIndex == 16)))" in for_with_continue_and_trailing_break
+    assert "CompleteSearch();" in for_with_continue_and_trailing_break
     assert "goto L_" not in for_with_continue_and_trailing_break
     assert "TODO:" not in for_with_continue_and_trailing_break
 
-    # Real ACC LeadingFor layout: the source BREAK is emitted as a GOTO to the
-    # loop exit *inside* the body, while ACC still appends its unconditional
-    # body-to-step GOTO after that break placeholder. This is the Script 950
-    # pattern; testing only a trailing GOTO-to-exit incorrectly missed it.
-    acc_for_with_internal_break = structure_pseudo_acs('''script 950 (void) NET
+    # ACC LeadingFor layout: the source BREAK is emitted as a GOTO to the
+    # loop exit inside the body, while ACC still appends its unconditional
+    # body-to-step GOTO after that break placeholder. Test that exact layout.
+    acc_for_with_internal_break = structure_pseudo_acs('''script "InternalBreakLoopProbe" (void) NET
 {
     terminate;
-    numberValue = 0;
-    inventoryClass = "";
-    loopCounter = 0;
+    resultValue = 0;
+    entryLabel = "";
+    itemIndex = 0;
 L_000100:
-    if (loopCounter < 30) goto L_000120;
+    if (itemIndex < 30) goto L_000120;
     goto L_0001A0;
 L_000110:
-    loopCounter++;
+    itemIndex++;
     goto L_000100;
 L_000120:
-    if (CheckWeapon(GetClassItemName(loopCounter, 0))) goto L_000130;
+    if (IsEligible(GetEntryLabel(itemIndex))) goto L_000130;
     goto L_000110;
 L_000130:
-    inventoryClass = GetClassItemName(loopCounter, 0);
-    numberValue = classes[loopCounter][1] / 4;
-    if (!(numberValue < 25)) goto L_000150;
-    numberValue = 25;
+    entryLabel = GetEntryLabel(itemIndex);
+    resultValue = entryValues[itemIndex][1] / 4;
+    if (!(resultValue < 25)) goto L_000150;
+    resultValue = 25;
 L_000150:
     goto L_0001A0;
     goto L_000110;
 L_0001A0:
-    if ((loopCounter >= 30) || (loopCounter == 16)) goto L_0001B0;
-    FinishSearch();
+    if ((itemIndex >= 30) || (itemIndex == 16)) goto L_0001B0;
+    CompleteSearch();
 L_0001B0:
     Done();
 }''')
-    assert "for (loopCounter = 0; loopCounter < 30; loopCounter++)" in acc_for_with_internal_break, acc_for_with_internal_break
-    assert "if (!(CheckWeapon(GetClassItemName(loopCounter, 0)))) continue;" in acc_for_with_internal_break, acc_for_with_internal_break
-    assert "numberValue = classes[loopCounter][1] / 4;" in acc_for_with_internal_break
-    assert "if (numberValue < 25)" in acc_for_with_internal_break
+    assert "for (itemIndex = 0; itemIndex < 30; itemIndex++)" in acc_for_with_internal_break, acc_for_with_internal_break
+    assert "if (!(IsEligible(GetEntryLabel(itemIndex)))) continue;" in acc_for_with_internal_break, acc_for_with_internal_break
+    assert "resultValue = entryValues[itemIndex][1] / 4;" in acc_for_with_internal_break
+    assert "if (resultValue < 25)" in acc_for_with_internal_break
     assert "        break;" in acc_for_with_internal_break
-    assert "if (!((loopCounter >= 30) || (loopCounter == 16)))" in acc_for_with_internal_break
-    assert "FinishSearch();" in acc_for_with_internal_break
+    assert "if (!((itemIndex >= 30) || (itemIndex == 16)))" in acc_for_with_internal_break
+    assert "CompleteSearch();" in acc_for_with_internal_break
     assert "goto L_" not in acc_for_with_internal_break
     assert "TODO:" not in acc_for_with_internal_break
 
@@ -96356,10 +95958,10 @@ L_000180:
     # enters the join after the loop and must not prevent loop reconstruction.
     guarded_while_with_body_break = structure_pseudo_acs('''script "GuardedWhileWithBodyBreak" (void)
 {
-    if (!active) goto L_000180;
+    if (!enabled) goto L_000180;
     L_000100:
-    if (!(active && target)) goto L_000180;
-    if (target) goto L_000130;
+    if (!(enabled && ready)) goto L_000180;
+    if (ready) goto L_000130;
     goto L_000180;
     L_000130:
     DoWork();
@@ -96368,9 +95970,9 @@ L_000180:
     L_000180:
     terminate;
 }''')
-    assert "while (active && target)" in guarded_while_with_body_break
+    assert "while (enabled && ready)" in guarded_while_with_body_break
     assert _cached_re_search(
-        r"if\s*\(!target\)\s*(?:break;|\{\s*break;\s*\})",
+        r"if\s*\(!ready\)\s*(?:break;|\{\s*break;\s*\})",
         guarded_while_with_body_break,
     ), guarded_while_with_body_break
     assert "TODO: unresolved control-flow transfer" not in guarded_while_with_body_break
@@ -96381,12 +95983,12 @@ L_000180:
     # its first WHILE is misread as `else if` and later statements escape the
     # ELSE block. This regression also verifies nested FOR loops and a second
     # WHILE following the first one remain inside the ELSE arm.
-    else_branch_starts_with_while_and_contains_nested_for = structure_pseudo_acs('''script "RepairElseWhileWithNestedFor" (void)
+    else_branch_starts_with_while_and_contains_nested_for = structure_pseudo_acs('''script "NestedGuardedBranches" (void)
 {
-    if (IsMech) goto L_000100;
+    if (modeA) goto L_000100;
 L_000010:
-    if (!(GetHealth() < GetSpawnHealth())) goto L_000020;
-    GiveInventory("RepairEffectPlayer", 1);
+    if (!(valueA < limitA)) goto L_000020;
+    ApplyPrimaryAction();
     i = 0;
 L_000030:
     if (i <= 2) goto L_000050;
@@ -96395,17 +95997,17 @@ L_000040:
     i++;
     goto L_000030;
 L_000050:
-    Delay(5);
+    Delay(1);
     goto L_000040;
 L_000060:
-    HealPlayer();
+    CompletePrimaryAction();
     goto L_000010;
 L_000020:
-    PlayerCleanup();
+    FinishPrimaryBranch();
     goto L_000200;
 L_000100:
-    if (!((GetHealth() < GetSpawnHealth()) && CheckInventory("InRepairs"))) goto L_000180;
-    GiveInventory("RepairEffectMech", 1);
+    if (!((ready && enabled))) goto L_000180;
+    ApplySecondaryAction();
     i = 0;
 L_000110:
     if (i <= 2) goto L_000130;
@@ -96414,18 +96016,18 @@ L_000120:
     i++;
     goto L_000110;
 L_000130:
-    Delay(5);
+    Delay(1);
     goto L_000120;
 L_000140:
-    HealMech();
+    CompleteSecondaryAction();
     goto L_000100;
 L_000180:
-    if (!(CheckInventory("InRepairs"))) goto L_0001A0;
-    Delay(15);
-    GiveInventory("MechAmmoStuffSmall", 1);
+    if (!(secondaryReady)) goto L_0001A0;
+    Delay(1);
+    ApplyDeferredAction();
     goto L_000180;
 L_0001A0:
-    TakeInventory("InRepairs", 1);
+    FinishSecondaryBranch();
 L_000200:
     Done();
 }''')
@@ -96433,14 +96035,14 @@ L_000200:
     assert 'else if' not in else_branch_starts_with_while_and_contains_nested_for
     assert else_branch_starts_with_while_and_contains_nested_for.count('while (') == 3
     assert else_branch_starts_with_while_and_contains_nested_for.count('for (i = 0; i <= 2; i++)') == 2
-    assert 'while ((GetHealth() < GetSpawnHealth()) && CheckInventory("InRepairs"))' in else_branch_starts_with_while_and_contains_nested_for
-    assert 'while (CheckInventory("InRepairs"))' in else_branch_starts_with_while_and_contains_nested_for
+    assert 'while (ready && enabled)' in else_branch_starts_with_while_and_contains_nested_for
+    assert 'while (secondaryReady)' in else_branch_starts_with_while_and_contains_nested_for
     assert else_branch_starts_with_while_and_contains_nested_for.index(
-        'while ((GetHealth() < GetSpawnHealth()) && CheckInventory("InRepairs"))'
+        'while (ready && enabled)'
     ) < else_branch_starts_with_while_and_contains_nested_for.index(
-        'while (CheckInventory("InRepairs"))'
+        'while (secondaryReady)'
     ) < else_branch_starts_with_while_and_contains_nested_for.index(
-        'TakeInventory("InRepairs", 1);'
+        'FinishSecondaryBranch();'
     )
     assert 'goto L_' not in else_branch_starts_with_while_and_contains_nested_for
     assert 'TODO:' not in else_branch_starts_with_while_and_contains_nested_for
@@ -96512,8 +96114,8 @@ L_000020:
     # when the other arm is an ordinary statement sequence.
     if_with_switch = structure_pseudo_acs('''script "IfWithSwitch" (void)
 {
-    if (!(dragging)) goto L_000020;
-    __ACS_SWITCH_BEGIN__ weapon
+    if (!(interactionActive)) goto L_000020;
+    __ACS_SWITCH_BEGIN__ actionMode
     __ACS_SWITCH_CASE__ 1
     ActionOne();
     break;
@@ -96528,11 +96130,11 @@ L_000030:
     terminate;
 }''')
     # Preserve the source predicate polarity (same output as v407/v408):
-    # the switch stays nested in the ELSE arm of !(dragging).
-    assert "if (!(dragging))" in if_with_switch and "else" in if_with_switch
+    # the switch stays nested in the ELSE arm of a negated condition.
+    assert "if (!(interactionActive))" in if_with_switch and "else" in if_with_switch
     assert if_with_switch.index("DefaultCursor();") < if_with_switch.index("__ACS_SWITCH_BEGIN__")
     if_with_switch_final = finalize_switch_markers(if_with_switch)
-    assert "switch (weapon)" in if_with_switch_final
+    assert "switch (actionMode)" in if_with_switch_final
     assert "DefaultCursor();" in if_with_switch_final
 
     # Do not structure a branch whose target cuts through a switch body.
@@ -96573,50 +96175,9 @@ L_000010:
     assert switch_info.dispatch_offset == 0x105
     assert switch_info.end_offset == 0x170
 
-    # Real ACC no-source regression: a test object routes a switch-case exit
-    # through the GOTO trampoline immediately after its CASEGOTOSORTED table.
-    # The case-body GOTO is a local switch exit, while the table-skip GOTO
-    # preserves the outer IF / ELSE-IF branch destination.
-    switch_exit_fixture_bytes = bytes.fromhex(
-        "4143530088030000a70337a700e1934f1a000000a700e1a7019101f06f002e00f01101f0081900a700f06f010d0036f00819"
-        "01b00000f006a700174f6700000055a701e1579fb101370903000040010300008601a700a00300000300a11c00a702e1a700"
-        "f05e3601a700e1a7018fa70137a700e1f06036a703e1a5038002000003e0010000a701f00ea70f1901a70019021c02a70016"
-        "1c01a70016b00000f006a7001646474f030100001c011c02cc00a70337f06f004500a700e114f06f004500a704e11446f06f"
-        "004500a705e114464fda000000a700e1e0361c02a700134fef0000003101a709190234fe00000031021c02a707174ffe0000"
-        "00a70137349100000055a706e19ea707e1579fb101370903000040010300008601a700a00300000300a1a700e1a70191a708"
-        "e1a701911c00a702e1a700f05e36011c00a702174f96010000a709e119021c013460010000a70ae119023491010000349101"
-        "0000f01000000500000001000000510100000300000051010000050000005101000007000000510100000900000051010000"
-        "3634af0100001c00a707174faa010000a70be1190234af010000a70ce11902551c02571c0058f0701903551c0357a70de157"
-        "f0701903551c03571c0158f070190355a706e19e1c03579fb100370903000040010300008601a700a1cd5350545220000000"
-        "ffff040008000000feff00001b000000fdff000023000000fcff000168000000534e414d5c00000004000000140000002400"
-        "0000370000004b000000546573744163746f725f454e54455200546573744163746f72556e69717565544944005465737441"
-        "63746f72506c61796572426f647900546573744163746f72506f77657200000046554e4308000000020200003b010000464e"
-        "414d240000000100000008000000646973706c6179746573746163746f72636f756e74646f776e0000005354524cbc000000"
-        "000000000e00000000000000440000004e0000004f000000550000005f00000072000000830000009200000098000000a500"
-        "0000aa000000af000000b4000000b9000000546573744163746f720000446561746800536d616c6c466f6e74004d616e6167"
-        "696e6720496e76656e746f72790053656c656374696e6720576561706f6e00544553544143544f524c4142454c00205c6372"
-        "3000486173546573744163746f7200205c636700205c636100205c636900205c6371002e0000414c494200000000ec010000"
-        "414353650000000000000000"
-    )
-    switch_exit_probe = ACSFile(
-        switch_exit_fixture_bytes, "switch_exit_trampoline_regression.o"
-    )
-    switch_exit_probe.set_acc_database(ACCDatabase.default())
-    switch_exit_text = switch_exit_probe.pseudo_acs_text(localize=False)
-    assert "while ((selectorValue > 0) || ((loopCounter > 0) &&" in switch_exit_text
-    assert "switch (selectorValue)" in switch_exit_text
-    assert "case 1:" in switch_exit_text and "case 9:" in switch_exit_text
-    assert r'stringValue1 = " \ca";' in switch_exit_text
-    assert "break;" in switch_exit_text
-    # The renderer has historically kept the second selector check as a
-    # nested IF/ELSE (identically in v407/v408); do not require an else-if
-    # condition inversion that is not part of the current source structurer.
-    assert "if (!((numberValue <= 2)))" in switch_exit_text, switch_exit_text
-    assert "if (!((numberValue <= 7)))" in switch_exit_text, switch_exit_text
-    assert switch_exit_text.index(r'stringValue1 = " \cq";') < switch_exit_text.index(r'stringValue1 = " \ci";')
-    assert "TODO: unresolved control-flow transfer" not in switch_exit_text
-    assert "TODO: bytecode branch destination" not in switch_exit_text
-    assert "goto L_" not in switch_exit_text
+    # Switch dispatch and CASEGOTOSORTED exit trampolines are exercised by
+    # the synthetic instruction fixtures above and below. No third-party
+    # object bytes or project-derived symbol/string tables are embedded.
 
     # ACC may route an enclosing switch's BREAK through the GOTO immediately
     # after a nested switch's CASEGOTOSORTED table. That GOTO is an exit
@@ -96779,12 +96340,12 @@ L_000090:
     gdcc_boolean_value_phi = structure_pseudo_acs(
         '''script "GdccBooleanValuePhi" (void)
 {
-    if (weaponDuke) goto L_000020; // __ACS_BRANCH_IFGOTO__
-    goto L_000030; // __ACS_BOOL_VALUE__"weaponChameleon"
+    if (conditionA) goto L_000020; // __ACS_BRANCH_IFGOTO__
+    goto L_000030; // __ACS_BOOL_VALUE__"conditionB"
 L_000020:
 L_000030:
     if (1) goto L_000040; // __ACS_BRANCH_IFGOTO__
-    goto L_000050; // __ACS_BOOL_VALUE__"weaponWidowmaker"
+    goto L_000050; // __ACS_BOOL_VALUE__"conditionC"
 L_000040:
 L_000050:
     if (!(1)) goto L_000070; // __ACS_BRANCH_IFNOTGOTO__
@@ -96793,9 +96354,9 @@ L_000070:
 }''',
         preserve_native_goto_fallback=True,
     )
-    assert "weaponDuke" in gdcc_boolean_value_phi
-    assert "weaponChameleon" in gdcc_boolean_value_phi
-    assert "weaponWidowmaker" in gdcc_boolean_value_phi
+    assert "conditionA" in gdcc_boolean_value_phi
+    assert "conditionB" in gdcc_boolean_value_phi
+    assert "conditionC" in gdcc_boolean_value_phi
     assert "||" in gdcc_boolean_value_phi, gdcc_boolean_value_phi
     assert "if (1)" not in gdcc_boolean_value_phi and "goto L_" not in gdcc_boolean_value_phi, gdcc_boolean_value_phi
     assert "__ACS_BOOL_VALUE__" not in gdcc_boolean_value_phi, gdcc_boolean_value_phi
@@ -96806,13 +96367,13 @@ L_000070:
     gdcc_shared_true_or_chain = structure_pseudo_acs(
         '''script "GdccSharedTrueOrChain" (void)
 {
-    if (inventoryA) goto L_000020; // __ACS_BRANCH_IFGOTO__
-    if (inventoryB) goto L_000020; // __ACS_BRANCH_IFGOTO__
+    if (conditionA) goto L_000020; // __ACS_BRANCH_IFGOTO__
+    if (conditionB) goto L_000020; // __ACS_BRANCH_IFGOTO__
     goto L_000030; // __ACS_BOOL_CONST_0__
 L_000020:
 L_000030:
     if (1) goto L_000040; // __ACS_BRANCH_IFGOTO__
-    if (inventoryC) goto L_000040; // __ACS_BRANCH_IFGOTO__
+    if (conditionC) goto L_000040; // __ACS_BRANCH_IFGOTO__
     goto L_000050; // __ACS_BOOL_CONST_0__
 L_000040:
 L_000050:
@@ -96822,7 +96383,7 @@ L_000070:
 }''',
         preserve_native_goto_fallback=True,
     )
-    assert all(name in gdcc_shared_true_or_chain for name in ("inventoryA", "inventoryB", "inventoryC"))
+    assert all(name in gdcc_shared_true_or_chain for name in ("conditionA", "conditionB", "conditionC"))
     assert "||" in gdcc_shared_true_or_chain, gdcc_shared_true_or_chain
     assert "if (1)" not in gdcc_shared_true_or_chain and "goto L_" not in gdcc_shared_true_or_chain, gdcc_shared_true_or_chain
     assert "__ACS_BOOL_CONST_" not in gdcc_shared_true_or_chain, gdcc_shared_true_or_chain
@@ -97025,23 +96586,23 @@ L_000040:
     loopIndex = 0;
     goto L_045D18;
 L_045CB8:
-    if (func_1592(loopIndex)) goto L_045CE0;
+    if (CheckCandidate(loopIndex)) goto L_045CE0;
     goto L_045D10;
 L_045CE0:
-    if (func_1617(loopIndex) != 3) goto L_045D10;
+    if (GetCandidateKind(loopIndex) != 3) goto L_045D10;
     return 1;
 L_045D10:
     loopIndex++;
 L_045D18:
-    mapvar_45 = local_1;
-    if (loopIndex < (maparray_44[mapvar_45] / 10)) goto L_045CB8;
+    selectedCategory = local_1;
+    if (loopIndex < (categoryLimits[selectedCategory] / 10)) goto L_045CB8;
     return 0;
 }''')
     assert "while (true)" in bottom_tested_for_with_condition_setup, bottom_tested_for_with_condition_setup
-    assert "mapvar_45 = local_1;" in bottom_tested_for_with_condition_setup
+    assert "selectedCategory = local_1;" in bottom_tested_for_with_condition_setup
     setup_bound_guards = [
         line.strip() for line in bottom_tested_for_with_condition_setup.splitlines()
-        if line.strip().startswith("if (") and "maparray_44[mapvar_45]" in line
+        if line.strip().startswith("if (") and "categoryLimits[selectedCategory]" in line
     ]
     assert len(setup_bound_guards) == 1 and "break;" in setup_bound_guards[0], (
         bottom_tested_for_with_condition_setup
@@ -97106,16 +96667,16 @@ L_045D18:
 }''')
     short_circuit_or = structure_pseudo_acs('''script "ShortCircuitOr" (void)
 {
-    if (!(lastmanstanding)) goto L_000003;
+    if (!(conditionA)) goto L_000003;
     goto L_000005; // __ACS_BOOL_CONST_1__
 L_000003:
 L_000005:
-    if (!(teamlms)) goto L_000009;
-    SetThingSpecial(1, 2, 3, 4, 5);
+    if (!(conditionB)) goto L_000009;
+    ApplyAction();
 L_000009:
 }
 ''')
-    assert "lastmanstanding" in short_circuit_or and "teamlms" in short_circuit_or, short_circuit_or
+    assert "conditionA" in short_circuit_or and "conditionB" in short_circuit_or, short_circuit_or
     assert "||" in short_circuit_or, short_circuit_or
     assert "goto L_" not in short_circuit_or and "TODO:" not in short_circuit_or, short_circuit_or
     short_circuit_negated_and = structure_pseudo_acs('''script "ShortCircuitNegatedAnd" (void)
@@ -98302,7 +97863,7 @@ L_000006:
         2: [1, 2, 3],
     }
     enum_array_probe.map_array_names = {
-        0: "TeamColors",
+        0: "ProbeColors",
         1: "messageModes",
         2: "ordinaryNumbers",
     }
@@ -98316,7 +97877,7 @@ L_000006:
     enum_array_probe.disassemble_region = lambda _region: []
     enum_array_probe.acc_database = ACCDatabase.default()
     enum_array_text = (
-        "int teamcolors[8] = { 7, 6, 3, 5, 12, 9, 8, 19 };\n"
+        "int ProbeColors[8] = { 7, 6, 3, 5, 12, 9, 8, 19 };\n"
         "int messageModes[3] = { 1, 2, 3 };\n"
         "int ordinaryNumbers[3] = { 1, 2, 3 };\n"
         'script \"EnumArrayProbe\" (void)\n{\n'
@@ -98325,7 +97886,7 @@ L_000006:
     )
     restored_enum_arrays = enum_array_probe._restore_enum_array_initializers(enum_array_text)
     assert (
-        "int teamcolors[8] = { CR_BLUE, CR_RED, CR_GREEN, CR_GOLD, "
+        "int ProbeColors[8] = { CR_BLUE, CR_RED, CR_GREEN, CR_GOLD, "
         "CR_BLACK, CR_WHITE, CR_ORANGE, CR_PURPLE };"
     ) in restored_enum_arrays
     assert "int messageModes[3] = { HUDMSG_FADEOUT, HUDMSG_TYPEON, HUDMSG_FADEINOUT };" in restored_enum_arrays
@@ -98412,14 +97973,14 @@ L_000006:
             output_parent, "All_ACS", directory=True
         ) == stable_root
         stable_file = _multi_object_unique_path(
-            stable_root, "commonFuncs_Decompiled.acs", directory=False
+            stable_root, "synthetic_output.acs", directory=False
         )
         stable_file.write_text("first", encoding="utf-8")
         stable_file.write_text("second", encoding="utf-8")
         assert stable_file.read_text(encoding="utf-8") == "second"
         assert sorted(item.name for item in output_parent.iterdir()) == ["All_ACS"]
         assert sorted(item.name for item in stable_root.iterdir()) == [
-            "commonFuncs_Decompiled.acs"
+            "synthetic_output.acs"
         ]
 
     # Integer protection is literal-occurrence-specific. A direct literal in
@@ -98539,28 +98100,9 @@ L_000006:
     )
     assert 3 in integer_slot_evidence, 'incremented integer slot must export INT evidence'
 
-    run_numeric_object_fixture_tests()
-    run_enum_array_fixture_tests()
+    run_synthetic_multi_object_numeric_tests()
     run_warning_comment_layout_tests()
     run_possible_hex_constant_table_tests()
-
-
-def run_enum_array_fixture_tests() -> None:
-    """Verify enum-array recovery against the real commonFuncs ACC object."""
-    fixture_path = Path(__file__).resolve().parent / "tests" / "commonFuncs.o"
-    if not fixture_path.is_file():
-        return
-    parsed = ACSFile(fixture_path.read_bytes(), str(fixture_path))
-    parsed.set_acc_database(ACCDatabase.default())
-    result = parsed.pseudo_acs_text()
-    expected = (
-        "int teamcolors[8] = { CR_BLUE, CR_RED, CR_GREEN, CR_GOLD, "
-        "CR_BLACK, CR_WHITE, CR_ORANGE, CR_PURPLE };"
-    )
-    assert expected in result, "TeamColors enum initializer was not restored from the real ACC object"
-    assert 'str teamnames[8] = { "Blue", "Red", "Green", "Gold", "Black", "White", "Orange", "Purple" };' in result
-    assert 'str teamcolorcodes[8] = { "\\ch", "\\cg", "\\cd", "\\cf", "\\cm", "\\cj", "\\ci", "\\ct" };' in result
-    assert "int teamcolors[8] = { 7, 6, 3, 5, 12, 9, 8, 19 };" not in result
 
 
 
@@ -98575,9 +98117,8 @@ _SELF_TEST_ROUTINE_NAMES = {
     "run_library_filename_fallback_tests",
     "run_warning_comment_layout_tests",
     "run_possible_hex_constant_table_tests",
-    "run_numeric_object_fixture_tests",
+    "run_synthetic_multi_object_numeric_tests",
     "run_gdcc_thingcountdirect_argument_tests",
-    "run_enum_array_fixture_tests",
 }
 
 _SELF_TEST_HELPER_GROUPS = {
@@ -98587,9 +98128,8 @@ _SELF_TEST_HELPER_GROUPS = {
     "run_acc_angle_byte_shift_tests": "Numeric and Fixed-point analysis",
     "run_library_filename_fallback_tests": "Parser and object metadata",
     "run_possible_hex_constant_table_tests": "Numeric and Fixed-point analysis",
-    "run_numeric_object_fixture_tests": "Numeric and Fixed-point analysis",
+    "run_synthetic_multi_object_numeric_tests": "Numeric and Fixed-point analysis",
     "run_gdcc_thingcountdirect_argument_tests": "GDCC runtime, frontend and ABI",
-    "run_enum_array_fixture_tests": "Value-flow, arrays and index provenance",
     "run_warning_comment_layout_tests": "Diagnostics and warning presentation",
 }
 
@@ -98622,7 +98162,7 @@ _SELF_TEST_GROUP_DESCRIPTIONS = {
     ),
     "Numeric and Fixed-point analysis": (
         "Integer versus 16.16 Fixed inference; exact literal-occurrence typing; API argument sinks; "
-        "FixedMul/FixedDiv; random bounds; arithmetic propagation; candidate diagnostics and numeric fixtures."
+        "FixedMul/FixedDiv; random bounds; arithmetic propagation; candidate diagnostics and synthetic value-flow regressions."
     ),
     "CFG, loops, branches and switch reconstruction": (
         "Short-circuit AND/OR; IF/ELSE; pre-test and post-test loops; FOR; BREAK/CONTINUE; "
@@ -98813,21 +98353,6 @@ def _run_self_tests_with_metrics(metrics: Optional[Dict[str, Any]] = None) -> Di
                 )
                 routine_stats["duration"] += max(0.0, time.perf_counter() - frame_info["started"])
 
-                # These routines intentionally use optional real-object fixtures.
-                # A return without assertions means the relevant fixture was absent.
-                if frame_info["owner"] == "run_numeric_object_fixture_tests" and routine_stats["passed"] == 0 and routine_stats["failed"] == 0:
-                    fixture_dir = Path(frame.f_locals.get("fixture_dir", script_path.parent / "numeric_fixtures"))
-                    if not fixture_dir.is_dir():
-                        metrics["skipped"].append(
-                            f"Numeric real-object regression fixtures: directory not present ({fixture_dir})."
-                        )
-                elif frame_info["owner"] == "run_enum_array_fixture_tests" and routine_stats["passed"] == 0 and routine_stats["failed"] == 0:
-                    fixture_path = Path(frame.f_locals.get("fixture_path", script_path.parent / "tests" / "commonFuncs.o"))
-                    if not fixture_path.is_file():
-                        metrics["skipped"].append(
-                            f"Real ACC enum-array fixture: object not present ({fixture_path})."
-                        )
-
             if frame_name == "run_self_tests" and frame.f_locals.get("search_root", "__not_created__") is None:
                 metrics["skipped"].append(
                     "GUI-only editor/search checks: skipped because Tk could not create a display."
@@ -98932,9 +98457,8 @@ def _format_self_test_report(
             "run_acc_q16_integer_conversion_tests": "ACC Integer-to-Q16 conversion provenance",
             "run_warning_comment_layout_tests": "Warning comment layout and attachment",
             "run_possible_hex_constant_table_tests": "Whole-table hexadecimal constant diagnostics",
-            "run_numeric_object_fixture_tests": "Real ACC numeric-object regression fixtures",
+            "run_synthetic_multi_object_numeric_tests": "Synthetic cross-object numeric propagation",
             "run_gdcc_thingcountdirect_argument_tests": "GDCC ThingCountDirect operands",
-            "run_enum_array_fixture_tests": "Real ACC enum-array initializer fixture",
         }
         for routine_name in sorted(routines):
             item = routines[routine_name]
