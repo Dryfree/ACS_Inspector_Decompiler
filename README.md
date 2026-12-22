@@ -1,10 +1,18 @@
 # ACS Inspector Decompiler
 
-A Python-based decompiler for compiled ACS object files (`.o`).
+A Python-based decompiler for compiled ACS object files (.o).
 
-The project focuses on reconstructing readable ACS source code
-using object-local P-code analysis, control-flow analysis,
-data-flow analysis and function metadata.
+## Download
+
+[Win x64](https://github.com/Dryfree/ACS_Inspector_Decompiler/releases/latest)
+
+Standalone Windows executable. Python installation is not required.
+
+## Requirements
+
+- Python 3.12 or newer when running from source.
+- Windows x64 for the standalone executable.
+- Internet connection for downloading and updating library databases.
 
 ## Documentation
 
@@ -13,5 +21,5 @@ data-flow analysis and function metadata.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0.
+GNU General Public License v3.0.
 See [LICENSE](LICENSE) for details.

@@ -69,10 +69,19 @@ The GUI contains ACS, P-code Disassembly, Metadata / Diagnostics, Variable Analy
 
 ## System Requirements
 
-- Python **3.9 or newer**.
+### Running from Source
+
+- Python **3.12 or newer**.
 - The **Tkinter** module must be installed in the Python distribution being used. It is required for the graphical interface; the script also imports Tkinter when launched through the CLI.
 - Network access is required to update databases from repositories.
 - For portable installations, a directory with write permissions is recommended: the application stores local databases and cache alongside itself.
+
+
+### Standalone Windows Executable
+
+- Windows 10 or newer (x64).
+- Internet connection required for downloading and updating library databases.
+
 
 No external Python packages installed through `pip` are required for normal operation: the application uses the Python standard library and Tkinter.
 
