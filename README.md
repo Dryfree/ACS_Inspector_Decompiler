@@ -12,7 +12,16 @@ Standalone Windows executable. Python installation is not required.
 
 - Python 3.12 or newer when running from source.
 - Windows x64 for the standalone executable.
-- Internet connection for downloading and updating library databases.
+- Internet connection for downloading and updating library databases. Local database updates from compiler source ZIP archives are also supported.
+
+## Source repositories
+
+The library databases are built from the following compiler and engine repositories:
+
+- [UZDoom ACC](https://code.idtech.space/uzdoom/acc) — ACC definitions and the native P-code
+- [Zandronum](https://github.com/TorrSamaho/zandronum) — Zandronum engine-side ACS definitions.
+- [Q-Zandronum](https://github.com/IgeNiaI/Q-Zandronum) — Q-Zandronum-specific ACC definitions.
+- [GDCC](https://github.com/DavidPH/GDCC) — GDCC compiler sources.
 
 ## Documentation
 

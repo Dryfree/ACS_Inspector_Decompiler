@@ -1,6 +1,6 @@
-# ACS_Inspector_Decompiler
+# ACS Inspector / Decompiler
 
-**A decompiler for compiled ACC ACS object files (`.o`), with reconstruction of program structure, types, and semantic variable names.**
+**Decompiler for compiled ACS ACC/GDCC object files (`.o`) with reconstruction of program structure, types, and semantic variable names.**
 
 - **Main file:** `ACS_Inspector_Decompiler.py`
 - **Interface:** Python / Tkinter; CLI is also available
@@ -13,7 +13,7 @@
 4. [Installation and First Launch](#installation-and-first-launch)
 5. [ACC Databases and Engine Profiles](#acc-databases-and-engine-profiles)
 6. [Working with the Graphical Interface](#working-with-the-graphical-interface)
-7. [Command-Line Usage](#command-line-usage)
+7. [Working from the Command Line](#working-from-the-command-line)
 8. [Exported Results](#exported-results)
 9. [Name and Type Recovery](#name-and-type-recovery)
 10. [Accuracy, Limitations, and Safe Interpretation of Results](#accuracy-limitations-and-safe-interpretation-of-results)
@@ -28,87 +28,107 @@
 
 - Reading compiled ACS `.o` files.
 - Parsing scripts, functions, arguments, local slots, arrays, MAPVAR/MAPARRAY, and other available object data.
-- P-code disassembly with instruction offsets and operands.
-- Generation of object metadata and diagnostic reports.
-- Analysis of control-flow graphs, branches, value merge points, and data flows.
+- P-code disassembly with offsets and operands.
+- Generating object metadata and diagnostic reports.
+- Control-flow graph, branch, value-merge point, and data-flow analysis.
 
-### Program Structure Reconstruction
+### Program Structure Recovery
 
-- Reconstruction of expressions and standard constructs such as `if`, `else`, `while`, `for`, and `switch` where the P-code provides sufficient evidence.
-- Attempts to reconstruct `break`, `continue`, early `return` statements, and conditional loop exits.
-- Conservative handling of ambiguous control-flow transitions: if a structure cannot be proven, the decompiler must not present a guess as verified original source code.
+- Recovering expressions and standard constructs such as `if`, `else`, `while`, `for`, and `switch` wherever the P-code provides sufficient evidence.
+- Attempting to recover `break`, `continue`, early `return`, and conditional loop exits.
+- Conservative handling of ambiguous jumps: if a structure cannot be proven, the decompiler must not present a guess as verified source code.
 
 ### Variable and Name Analysis
 
-- Suggestion of semantic names for arguments, local variables, and MAPVAR based on their usage context.
-- Use of standard API contracts, actor properties, selectors, bitmasks, string functions, mathematical operations, and value flows.
-- Transfer of semantic roles across functions through arguments and return values.
-- Reports containing the proposed name, confidence level, and explanation of the supporting evidence.
-- Export of proposed name mappings to JSON; a manually created user JSON map can be loaded separately.
-- Option to disable automatic renaming.
+- Suggesting semantic names for arguments, local variables, and MAPVAR based on their usage context.
+- Using standard API contracts, actor properties, selectors, bit masks, string functions, mathematical operations, and value flows.
+- Passing semantic roles between functions through arguments and return values.
+- A report with the suggested variable name, confidence level, and explanation of the supporting evidence.
+- Exporting a map of suggested names to JSON; a user-provided JSON map can also be loaded separately.
+- An option to disable automatic renaming.
 
 Names are **semantic hints**, not guaranteed original identifiers from the source code.
 
 ### Numeric Types and Fixed
 
-The analyzer distinguishes integer values, enums/selectors, boolean contexts, angles, and 16.16 Fixed values where this is supported by value provenance, P-code, usage context, or API contracts.
+The analyzer distinguishes integer values, enums/selectors, boolean contexts, angles, and 16.16 Fixed where this is supported by the value's origin, P-code, usage context, or API contract.
 
-Diagnostic information is available for numeric literals and potential Fixed candidates. A Fixed candidate is a warning that requires verification, not automatic permission to convert a value. In particular, integer operations must not be converted to Fixed merely because a Fixed value is used nearby.
+Diagnostic data is available for numeric literals and possible Fixed candidates. A Fixed candidate is a warning to review, not automatic authorization to convert a value.
 
 ### API and Engine Profiles
 
 - Shared **UZDoom / standard Zandronum** profile.
 - Separate, isolated **Q-Zandronum** profile.
-- Separate **GDCC** database for compiler data and corresponding analysis.
-
-Q-Zandronum is stored and loaded separately from the shared UZDoom/Zandronum profile; its definitions must not be silently mixed into the standard profile.
+- Separate **GDCC** database for compiler data and related analysis.
 
 ### Graphical Interface and Multiple Object Files
 
-The GUI contains ACS, P-code Disassembly, Metadata / Diagnostics, Variable Analysis, Warnings, and ACC Database tabs. It supports opening a single object file, exporting results, loading a JSON name map, and using a separate workspace for multiple ACS `.o` files with a correlation function. Correlation is an additional step; ordinary single-object decompilation remains available independently.
+The GUI contains ACS, P-code Disassembly, Metadata / Diagnostics, Variable Analysis, Warnings, and ACC Database tabs. It supports viewing a single object, exporting results, loading a JSON name map, and using a separate workspace for multiple ACS `.o` files with correlation functionality. Correlation is an additional step. Decompiling a single object remains available independently.
 
 ## System Requirements
 
-### Running from Source
+- Python **3.12 or later**.
+- **Tkinter is required only for the graphical interface.**
+- Internet access is required to update databases from official repositories. Local updates from ZIP archives do not require network access.
+- Place the application in a directory with write access: local databases, the cache, and update source settings are saved next to the executable file.
 
-- Python **3.12 or newer**.
-- The **Tkinter** module must be installed in the Python distribution being used. It is required for the graphical interface; the script also imports Tkinter when launched through the CLI.
-- Network access is required to update databases from repositories.
-- For portable installations, a directory with write permissions is recommended: the application stores local databases and cache alongside itself.
+### Standalone Windows Version
 
+- Windows 10 or later (x64).
+- Internet access is required to update from official repositories; alternatively, local source ZIP archives can be used.
 
-### Standalone Windows Executable
-
-- Windows 10 or newer (x64).
-- Internet connection required for downloading and updating library databases.
-
-
-No external Python packages installed through `pip` are required for normal operation: the application uses the Python standard library and Tkinter.
+No external Python packages installed through `pip` are required for normal operation: the application uses the Python standard library. Tkinter is required only for the GUI.
 
 ## Installation and First Launch
 
-2. Extract the archive into a separate directory.
-3. Inside, you will find `ACS_Inspector_Decompiler.py` — the main application file.
-4. Run it using the following command:
+1. Extract the archive into a separate folder.
+2. The main application file is `ACS_Inspector_Decompiler.py`.
+3. To launch the graphical user interface (GUI), run:
 
-   ```bash
-   python ACS_Inspector_Decompiler.py
+   ```
+   py ACS_Inspector_Decompiler.py
    ```
 
-5. On the first launch, open the application and click **"Update libraries from repositories"**. This downloads the available UZDoom ACC, Q-Zandronum, and GDCC databases independently.
-6. Select the profile corresponding to the compiler/engine used to build the object file being examined, and open the `.o` file.
+4. To launch the command-line interface (CLI), open a terminal in the application folder and run:
+
+   ```
+   py ACS_Inspector_Decompiler.py --help
+   ```
+
+   This command displays the available modes and parameters.
+
+5. Before the first analysis, the databases must be installed.
+
+   This can be done in the GUI using the library update buttons: **Update from repositories** or **Update libraries from folder**.
+
+   Or from the CLI:
+
+   **Update from repositories**
+   ```
+   py ACS_Inspector_Decompiler.py --mode update-db
+   ```
+
+   **Local update from ZIP archives:**
+
+   Place all four archives (`acc-master.zip`, `zandronum-master.zip`, `Q-Zandronum-master.zip`, `GDCC-master.zip`) in one directory and specify its path:
+
+   ```
+   py ACS_Inspector_Decompiler.py --mode update-db --source-dir "Path to the folder containing the archives"
+   ```
+
+   A detailed description of the update options is provided in the "Working from the Command Line" section.
 
 ## ACC Databases and Engine Profiles
 
 ### UZDoom / Standard Zandronum
 
-The shared profile uses the database in the following directory:
+The shared profile uses the database in:
 
 ```text
 ACC_Database/UZDoom/
 ```
 
-It is intended for the standard ACC-compatible UZDoom path and regular Zandronum. The set of definitions may differ for a particular fork version; check the ACC Database report and warnings about missing API/ABI descriptions.
+It is intended for the standard ACC-compatible UZDoom and Zandronum paths. The set of definitions may differ for a particular fork version; check the ACC Database report and warnings about missing API/ABI descriptions.
 
 ### Q-Zandronum
 
@@ -118,7 +138,7 @@ Q-Zandronum uses a separate directory:
 ACC_Database/Q_Zandr_Database/
 ```
 
-First, select the Q-Zandronum profile and make sure its separate database is loaded. Do not replace its contents with the standard UZDoom database: profile isolation is necessary to prevent incompatible definitions from being mixed.
+Select the Q-Zandronum profile first and make sure its separate database is loaded. Do not replace its contents with the standard UZDoom database: keeping the profiles isolated prevents incompatible definitions from being mixed.
 
 ### GDCC
 
@@ -128,29 +148,23 @@ GDCC data is stored separately:
 GDCC_Database/
 ```
 
-The repository update button downloads GDCC sources and converts the required data into local JSON tables for Compiler, ACS_Front, and C_Front. Some GDCC checks require a complete and successfully validated database. Missing required data must remain visible as a diagnostic state; do not bypass such checks using fabricated or incomplete tables.
-
-### Importing a Local ACC Database
-
-The CLI can use `--acc-dir` to specify a directory containing ACC sources. The analyzer searches for `zspecial.acs` as well as additional definitions such as `zdefs.acs`, `zwvars.acs`, `zcommon.acs`, and the C/C++ `InternalFunctions[]` table (`symbol.c` or an equivalent file). Pass the ACC repository root or an appropriate include/source directory, not the source files of the mod being examined.
+The repository update button downloads GDCC sources and converts the required data into local JSON tables for Compiler, ACS_Front, and C_Front. Some GDCC checks require a complete and successfully validated database. Missing required data must remain visible as a diagnostic state.
 
 ## Working with the Graphical Interface
 
-1. Run the script without arguments.
-2. Click **"Update libraries from repositories"** if the databases have not yet been installed or need to be updated.
-3. Select either the **UZDoom / Zandronum** or **Q-Zandronum** profile.
-4. Click **"Open ACS .o"** and select the compiled object file.
-5. Examine the results in the following tabs:
-
-   - **ACS** — reconstructed ACS-like pseudocode;
+1. Launch the script without arguments.
+2. Click **"Update libraries from repositories"** or **"Update libraries from folder"** if the databases have not yet been installed or need to be updated.
+3. Select the **UZDoom / Zandronum** or **Q-Zandronum** profile.
+4. Click **"Open ACS .o"** and select a compiled object file.
+5. Review the results in the tabs:
+   - **ACS** — reconstructed pseudo-ACS;
    - **P-code Disassembly** — object file instructions;
    - **Metadata / Diagnostics** — headers, tables, and object information;
-   - **Variable Analysis** — proposed names and supporting evidence;
-   - **Warnings** — locations requiring manual review;
-   - **ACC Database** — API/special-call descriptions actually loaded.
-
+   - **Variable Analysis** — suggested names and supporting evidence;
+   - **Warnings** — items requiring manual review;
+   - **ACC Database** — the API/special-call descriptions actually loaded.
 6. The **"Save ACS"** button saves only the `.acs` result.
-7. The **"Save all data"** button creates a directory containing seven files:
+7. The **"Save all data"** button creates a folder containing seven files:
 
    ```text
    <object_file_name>/
@@ -165,207 +179,440 @@ The CLI can use `--acc-dir` to specify a directory containing ACC sources. The a
 
 ### JSON Name Maps
 
-- **"Export JSON Name Suggestions"** saves proposed names, confidence levels, and associated evidence.
-- **"Load JSON Name Map"** applies names explicitly selected by the user. The manual map takes precedence over automatic suggestions.
-- Keep a copy of the originally exported map separately before editing it manually.
+- **"Export name suggestions JSON"** saves the suggested names, confidence levels, and related evidence.
+- **"Load name map JSON"** applies names explicitly selected by the user. The manual map takes precedence over automatic suggestions.
+- Keep the original exported map separately before editing it manually.
 
 ### Multiple Object Files and Correlation
 
 ACS Inspector Decompiler supports loading multiple ACS `.o` files into a separate workspace for cross-object analysis.
-Correlation analyzes dependencies between objects, matches function and library imports/exports, and identifies additional potential relationships using structural and semantic evidence.
-Confirmed cross-object relationships allow additional semantic information to be transferred between objects, improving the recovery of function arguments, types and other program characteristics.
-The workspace provides access to correlation results, proposed relationships, and export of ACS output or complete session data.
-Correlation is optional and is not required for ordinary single-object decompilation.
+Correlation analyzes dependencies between objects, matches function and library imports and exports, and identifies additional potential relationships based on structural and semantic indicators.
+Confirmed cross-object relationships make it possible to pass additional semantic information between objects, improving the recovery of function arguments, types, and other program characteristics.
+The workspace allows you to review correlation results, examine suggested relationships, and export ACS or the complete session data.
+Correlation is an optional feature and is not required to decompile a single `.o` file.
 
+## Working from the Command Line
 
-## Command-Line Usage
+If the script is launched without arguments and without a selected mode, the application opens the GUI, which requires Tkinter.
 
-General format:
+### General Format and Help
 
-```bash
-python ACS_Inspector_Decompiler.py [options] input.o
+General command format:
+
+```
+py ACS_Inspector_Decompiler.py [options] input.o
 ```
 
-If an `.o` file is specified without `--mode`, the default mode is `disasm`. If the program is launched **without an object file**, the GUI opens.
+On Linux/macOS, `python3` or `python` is usually used instead of `py`.
 
-### Main Modes
+Display the complete list of modes and parameters:
 
-| Mode | Purpose |
-|---|---|
-| `acs` | Generate reconstructed ACS |
-| `disasm` | Disassemble P-code (default mode when a file is provided) |
-| `meta` | Object metadata and diagnostics |
-| `vars` | Variable name and role analysis |
-| `warnings` | Warnings and locations requiring manual review |
-| `accdb` | Report on the loaded ACC database |
-| `cfg` | Control-flow graph report; requires `.o` |
-| `gdcc-db-audit` | Audit local GDCC database dependencies |
-
-### Examples
-
-Decompile an object file into ACS:
-
-```bash
-python ACS_Inspector_Decompiler.py --mode acs input.o -o output.acs
+```
+py ACS_Inspector_Decompiler.py --help
 ```
 
-Output disassembly:
+Display separate help for the Q-Zandronum profile:
 
-```bash
-python ACS_Inspector_Decompiler.py --mode disasm input.o -o P-code.txt
+```
+py ACS_Inspector_Decompiler.py --help-qz
 ```
 
-Generate variable analysis in English:
+The help language can be specified explicitly:
 
-```bash
-python ACS_Inspector_Decompiler.py --mode vars --language en input.o -o Variable_Analysis.txt
+```
+py ACS_Inspector_Decompiler.py --help --language ru
+py ACS_Inspector_Decompiler.py --help --language en
+py ACS_Inspector_Decompiler.py --help-qz --language ru
+py ACS_Inspector_Decompiler.py --help-qz --language en
 ```
 
-Generate warnings:
+If a single `.o` is provided without `--mode`, the `disasm` mode is selected. Standard analysis modes accept one object file; `correlate` works with multiple `.o` files and/or directories.
 
-```bash
-python ACS_Inspector_Decompiler.py --mode warnings input.o -o Warnings.txt
+General output parameters:
+
+- `-o FILE` or `--output FILE` — write the text output of a single mode to a file.
+- `--output-dir DIR` — specify the results directory for the `correlate` mode only.
+
+### CLI Modes
+
+| Mode | Purpose | Input data |
+|---|---|---|
+| `acs` | Generate reconstructed ACS | One `.o` |
+| `all` | Save the complete set of analysis results for one object file | One `.o` |
+| `disasm` | P-code disassembly; default mode | One `.o` |
+| `meta` | Object metadata and diagnostics | One `.o` |
+| `vars` | Variable name and semantic role analysis | One `.o` |
+| `warnings` | Warnings and items requiring manual review | One `.o` |
+| `accdb` | Report on the selected ACC database | `.o` optional |
+| `cfg` | Text report of the control-flow graph | One `.o` |
+| `correlate` | Cross-object correlation | At least two `.o` files; directories can also be provided |
+| `update-db` | Update the standard ACC, Q-Zandronum, and GDCC databases | Not required |
+| `gdcc-db-audit` | Audit dependencies of the installed GDCC database | Not required |
+
+### Saving All Results for One Object File
+
+The `all` mode performs a complete analysis of one ACS object file and saves all available results into a separate directory.
+
+```
+py ACS_Inspector_Decompiler.py --mode all input.o
 ```
 
-Generate metadata and CFG:
+By default, the `input_ACS_Data` directory (named after the input `.o` file) is created in the current working directory. To specify a different directory, use `--output-dir`:
 
-```bash
-python ACS_Inspector_Decompiler.py --mode meta input.o -o Metadata.txt
-python ACS_Inspector_Decompiler.py --mode cfg input.o -o CFG.txt
+```
+py ACS_Inspector_Decompiler.py --mode all input.o --output-dir ACS_Results
 ```
 
-Export proposed names:
+For Q-Zandronum, add `--profile qz`; the same profile will be used for all reports:
 
-```bash
-python ACS_Inspector_Decompiler.py --mode vars input.o --export-symbols symbols.json -o Variable_Analysis.txt
+```
+py ACS_Inspector_Decompiler.py --mode all --profile qz input.o --output-dir QZ_Results
 ```
 
-Use a manual name map and disable automatic renaming, respectively:
+The directory will contain:
 
-```bash
-python ACS_Inspector_Decompiler.py --mode acs input.o --symbols symbols.json -o output.acs
-python ACS_Inspector_Decompiler.py --mode acs input.o --no-infer-names -o output_without_inferred_names.acs
+```text
+ACS_Decompiled.acs
+P-code.txt
+Metadata.txt
+Variable_Analysis.txt
+Warnings.txt
+ACC_Database.txt
+Numeric_Provenance.json
 ```
 
-Export numeric provenance and Fixed diagnostics:
+If the directory already exists, files with the same names will be overwritten. For `all`, use `--output-dir` rather than `-o`, because multiple files are created.
 
-```bash
-python ACS_Inspector_Decompiler.py --mode acs input.o --export-numeric-json Numeric_Provenance.json -o output.acs
-python ACS_Inspector_Decompiler.py --mode vars input.o --export-fixed-candidates-json Fixed_Candidates.json -o Variable_Analysis.txt
-python ACS_Inspector_Decompiler.py --mode acs input.o --export-fixed-assessment-json Fixed_Assessment.json -o output.acs
+### Selecting an ACC Profile: Standard or Q-Zandronum
+
+The `--profile` parameter selects the ACC database for all ACS analysis modes: `acs`, `pseudo`, `disasm`, `meta`, `vars`, `warnings`, `accdb`, `cfg`, and `correlate`.
+
+- The shared UZDoom / standard Zandronum profile is used by default.
+- `--profile qz` selects the separate Q-Zandronum database in `ACC_Database/Q_Zandr_Database/`.
+
+Examples for the standard profile and Q-Zandronum:
+
+Standard profile:
+```
+py ACS_Inspector_Decompiler.py --mode acs input.o -o output.acs
+py ACS_Inspector_Decompiler.py --mode warnings input.o -o Warnings.txt
+py ACS_Inspector_Decompiler.py --mode correlate A.o B.o
+```
+Q-Zandronum:
+
+```
+py ACS_Inspector_Decompiler.py --mode acs --profile qz input.o -o output_qz.acs
+py ACS_Inspector_Decompiler.py --mode warnings --profile qz input.o -o Warnings_QZ.txt
+py ACS_Inspector_Decompiler.py --mode correlate --profile qz A.o B.o
 ```
 
-Export CFG in JSON or DOT format (for DOT, a region name must be specified):
+With `--profile qz`, the standard database is neither merged in nor used as a fallback. If the separate QZ database is missing or cannot be loaded, the CLI exits with an error. Install or update the databases first using `--mode update-db` or through the GUI.
 
-```bash
-python ACS_Inspector_Decompiler.py input.o --export-cfg-json CFG.json
-python ACS_Inspector_Decompiler.py input.o --export-cfg-dot region.dot --cfg-region "ExampleRegion"
+`--profile qz` cannot be used with `--mode update-db` (this mode updates all profiles) or `--mode gdcc-db-audit` (which audits the separate GDCC Database).
+
+### Decompilation and Separate Reports
+
+Decompile an object file and save the reconstructed ACS:
+
+```
+py ACS_Inspector_Decompiler.py --mode acs input.o -o output.acs
 ```
 
-Specify a local ACC database or export the current database:
+Disassemble P-code:
 
-```bash
-python ACS_Inspector_Decompiler.py --acc-dir "D:\ACS\ACC" --mode acs input.o -o output.acs
-python ACS_Inspector_Decompiler.py --mode accdb -o ACC_Database.txt
-python ACS_Inspector_Decompiler.py --export-acc-db ACC_Database.json --mode accdb -o ACC_Database.txt
+```
+py ACS_Inspector_Decompiler.py --mode disasm input.o -o P-code.txt
 ```
 
-Explicitly specify a library name for an object containing the `ALIB` marker:
+Analyze variables. The report language can be overridden independently of the system language:
 
-```bash
-python ACS_Inspector_Decompiler.py --library-name "MyLibrary" --mode acs input.o -o output.acs
+```
+py ACS_Inspector_Decompiler.py --mode vars --language ru input.o -o Variable_Analysis_RU.txt
+py ACS_Inspector_Decompiler.py --mode vars --language en input.o -o Variable_Analysis_EN.txt
 ```
 
-Display all parameters available in the current version:
+Get warnings and metadata:
 
-```bash
-python ACS_Inspector_Decompiler.py --help
+```
+py ACS_Inspector_Decompiler.py --mode warnings input.o -o Warnings.txt
+py ACS_Inspector_Decompiler.py --mode meta input.o -o Metadata.txt
 ```
 
-### CLI Notes
+Create a text report of the program's control-flow graph:
 
-- `--mode cfg` and CFG exports require an input `.o` file.
-- `--export-numeric-json`, `--export-fixed-candidates-json`, and `--export-fixed-assessment-json` also require an input `.o` file.
-- `--export-cfg-dot` must be used together with `--cfg-region`.
-- `--symbols` accepts a JSON object; the JSON root must be an object, not an array or string.
-- `--library-name` is an explicit user-provided name. It undergoes strict validation.
-- `--acc-dir` selects a local source of ACC definitions for the current run; it does not permit reading the source files of the project itself.
+```
+py ACS_Inspector_Decompiler.py --mode cfg input.o -o CFG.txt
+```
+
+### Cross-Object Correlation
+
+`correlate` accepts multiple `.o` files directly or through directories. Directories are searched recursively; only files with the `.o` extension are selected. At least two existing ACS object files (`.o`) must be provided to perform correlation.
+
+Using individual files:
+
+```
+py ACS_Inspector_Decompiler.py --mode correlate A.o B.o C.o
+```
+
+Using a directory containing object files:
+
+```
+py ACS_Inspector_Decompiler.py --mode correlate "PATH_TO_DIRECTORY"
+```
+
+By default, results are written to `ACS_MultiObject_Correlation/` in the current working directory. Another directory can be specified with `--output-dir`:
+
+```
+py ACS_Inspector_Decompiler.py --mode correlate --profile qz A.o B.o --output-dir "PATH_TO_RESULTS_FOLDER"
+```
+
+The following files are created in the report root, among others:
+
+- `Correlation_Candidates.txt` — table of potential cross-object matches;
+- `Merged_Workspace_Index.txt` — merged workspace index;
+- `Correlation_Summary.json` — machine-readable correlation summary;
+- `Rejected_Candidates.txt` — candidates rejected by the analyzer.
+
+A separate subfolder is created for each object file, containing ACS, disassembly, metadata, variable analysis, warnings, and a correlation report. If no confirmed cross-object relationships are found, this is not considered an error: local results are still generated.
+
+`--output-dir` is used only with `--mode correlate`. The `-o` parameter and single-object exports (`--export-*`) cannot be combined with `correlate`; use `--output-dir` for this mode.
+
+### Updating Databases from Repositories
+
+Update all databases from the official repositories:
+
+```
+py ACS_Inspector_Decompiler.py --mode update-db
+```
+
+`update-db` updates the shared UZDoom ACC / standard Zandronum profile, the separate Q-Zandronum Database, and the GDCC Database. This mode does not accept input `.o` files and does not use `--profile`.
+
+If local ZIP sources were selected previously, a regular `--mode update-db` run reuses them. To explicitly switch to the official repositories and save this choice for subsequent runs, use:
+
+```
+py ACS_Inspector_Decompiler.py --mode update-db --online
+```
+
+`--online` cannot be combined with local ZIP source parameters.
+
+### Local Updates from ZIP Archives
+
+Local updates require four ZIP archives with these exact names:
+
+```
+acc-master.zip
+zandronum-master.zip
+Q-Zandronum-master.zip
+GDCC-master.zip
+```
+
+Place all four archives in one existing directory and specify it using `--source-dir`:
+
+```
+py ACS_Inspector_Decompiler.py --mode update-db --source-dir "PATH_TO_FOLDER_CONTAINING_ARCHIVES"
+```
+
+`--sources-dir` is an alias for `--source-dir`.
+
+Instead of specifying a shared directory, each archive can be specified separately. Each parameter accepts either a direct path to the ZIP file or a path to the directory containing the archive with the expected name:
+
+```
+py ACS_Inspector_Decompiler.py --mode update-db ^
+  --uzdoom-acc-source-dir "PATH_TO_acc-master.zip" ^
+  --zandronum-source-dir "PATH_TO_zandronum-master.zip" ^
+  --qz-source-dir "PATH_TO_Q-Zandronum-master.zip" ^
+  --gdcc-source-dir "PATH_TO_GDCC-master.zip"
+```
+
+Parameter names and available aliases:
+
+| Parameter | Aliases | Expected archive |
+|---|---|---|
+| `--uzdoom-acc-source-dir` | `--uzdoom-source-dir`, `--acc-source-dir` | `acc-master.zip` |
+| `--zandronum-source-dir` | None | `zandronum-master.zip` |
+| `--qz-source-dir` | `--qzandronum-source-dir` | `Q-Zandronum-master.zip` |
+| `--gdcc-source-dir` | None | `GDCC-master.zip` |
+
+`--source-dir` can be combined with individual parameters: individually specified archives replace the corresponding archives from the shared directory. All four archives must be found in any case.
+
+The archives are automatically extracted into a temporary directory, and the required source files are checked. The temporary files are deleted after the update. The local mode does not access the network.
+
+The selected local sources are saved in `Database_Update_Sources.json` next to the application. On the next `--mode update-db` run, the program reuses these archives without network requests. If the ZIP files have been moved or deleted, the update stops with an error; it does not automatically switch to the Internet. To select new archives, specify `--source-dir` or the individual parameters again. To return to the repositories, use `--online`.
+
+All local source selection parameters are available only with `--mode update-db`.
+
+### Additional Analysis and Export Parameters
+
+**Name maps and variables:**
+
+- `--symbols FILE.json` — load a user-provided JSON name map. The root JSON element must be an object.
+- `--export-symbols FILE.json` — export automatically suggested names and their confidence levels.
+- `--no-infer-names` — disable automatic renaming of local variables and arguments.
+- `--library-name NAME` — explicitly set the library name for an object file with the `ALIB` marker.
+
+Examples:
+
+```
+py ACS_Inspector_Decompiler.py --mode acs input.o --symbols symbols.json -o output.acs
+py ACS_Inspector_Decompiler.py --mode vars input.o --export-symbols suggested_symbols.json -o Variables.txt
+py ACS_Inspector_Decompiler.py --mode acs input.o --no-infer-names -o output_without_inferred_names.acs
+py ACS_Inspector_Decompiler.py --mode acs input.o --library-name "MyLibrary" -o output.acs
+```
+
+**Control-flow graph:**
+
+- `--export-cfg-json FILE.json` — export the object's control-flow graph and branch merge points to JSON.
+- `--export-cfg-dot FILE.dot` — export the control-flow graph of the selected region in Graphviz DOT format.
+- `--cfg-region NAME` — specify the name of the script or function for `--export-cfg-dot`. This parameter is required together with `--export-cfg-dot` and cannot be used on its own.
+
+```
+py ACS_Inspector_Decompiler.py --mode cfg input.o --export-cfg-json CFG.json -o CFG.txt
+py ACS_Inspector_Decompiler.py input.o --export-cfg-dot Region.dot --cfg-region "ExampleRegion"
+```
+
+**Numeric semantics and Fixed:**
+
+- `--export-numeric-json FILE.json` — export numeric constant provenance, typed information, and diagnostics.
+- `--export-fixed-candidates-json FILE.json` — export a list of possible 16.16 Fixed literals.
+- `--export-fixed-assessment-json FILE.json` — export a diagnostic assessment of Fixed candidates taking the already established numeric semantics into account.
+
+All three parameters require an input `.o` file:
+
+```
+py ACS_Inspector_Decompiler.py --mode acs input.o --export-numeric-json Numeric_Provenance.json -o output.acs
+py ACS_Inspector_Decompiler.py --mode vars input.o --export-fixed-candidates-json Fixed_Candidates.json -o Variables.txt
+py ACS_Inspector_Decompiler.py --mode acs input.o --export-fixed-assessment-json Fixed_Assessment.json -o output.acs
+```
+
+**ACC database:**
+
+- `--export-acc-db FILE.json` — export the selected ACC database to JSON.
+- `--mode accdb` — output a text report about the selected ACC database; an input `.o` file is optional.
+
+```
+py ACS_Inspector_Decompiler.py --mode accdb -o ACC_Database.txt --export-acc-db ACC_Database.json
+py ACS_Inspector_Decompiler.py --mode accdb --profile qz -o QZ_ACC_Database.txt --export-acc-db QZ_ACC_Database.json
+```
+
+### GDCC Audit and Synthetic Tests
+
+Audit dependencies of the installed GDCC database:
+
+```
+py ACS_Inspector_Decompiler.py --mode gdcc-db-audit
+```
+
+The result can be saved using `-o`:
+
+```
+py ACS_Inspector_Decompiler.py --mode gdcc-db-audit -o GDCC_Database_Audit.json
+```
+
+Run the built-in synthetic tests:
+
+```
+py ACS_Inspector_Decompiler.py --self-test
+```
+
+The test run generates `ACS_Inspector_Decompiler_self_test_report.txt` next to the application.
+
+### CLI Language
+
+By default, the CLI uses Russian only on Windows when the Windows display language is Russian. On Windows with any other display language, as well as on Linux and macOS, English is used. The explicit `--language` parameter overrides automatic selection:
+
+```
+py ACS_Inspector_Decompiler.py --mode vars --language ru input.o
+py ACS_Inspector_Decompiler.py --mode vars --language en input.o
+```
+
+### Parameter Compatibility and Limitations
+
+- `--profile qz` applies to the `acs`, `all`, `disasm`, `meta`, `vars`, `warnings`, `accdb`, `cfg`, and `correlate` modes; it is incompatible with `update-db` and `gdcc-db-audit`.
+- `--source-dir`, `--sources-dir`, individual `--*-source-dir` parameters, and `--online` are available only with `--mode update-db`.
+- `--online` cannot be combined with local ZIP source parameters.
+- `--output-dir` is used with `--mode all` and `--mode correlate`; it is not used by other modes.
+- `-o` and single-object exports cannot be combined with `--mode correlate`; use `--output-dir`.
+- `--mode correlate` requires at least two object files after the specified directories have been expanded.
+- `--export-cfg-dot` requires `--cfg-region`; `--cfg-region` without `--export-cfg-dot` is not meaningful and will be rejected.
+- `--export-numeric-json`, `--export-fixed-candidates-json`, and `--export-fixed-assessment-json` require an input `.o` file.
+- `--mode update-db` does not accept `.o`, `-o`, or object analysis exports.
+- `--help`, `--help-qz`, and `--self-test` do not require an input `.o` file.
 
 ## Exported Results
 
-| File / Mode | Contents |
+| File / mode | Contents |
 |---|---|
 | `ACS_Decompiled.acs` | Reconstructed ACS source text |
 | `P-code.txt` | Object file disassembly |
 | `Metadata.txt` | Metadata and diagnostics |
-| `Variable_Analysis.txt` | Proposed names, confidence levels, and supporting evidence |
-| `Warnings.txt` | Diagnostics and locations requiring manual review |
+| `Variable_Analysis.txt` | Suggested names, confidence levels, and rationale |
+| `Warnings.txt` | Diagnostics and items requiring manual review |
 | `ACC_Database.txt` | Information about the loaded API/special-call database |
-| `Numeric_Provenance.json` | Numeric semantic provenance and literal diagnostics |
-| `symbols.json` | Exported map of proposed names |
+| `Numeric_Provenance.json` | Numeric semantics provenance and literal diagnostics |
+| `symbols.json` | Exported map of suggested names |
 | `CFG.json` / `.dot` | Control-flow graph and merge points |
 
 ## Name and Type Recovery
 
-### How to Read Variable Analysis
+### Reading Variable Analysis
 
-The report lists variables by scope and shows the proposed name, confidence level, and explanation. The more specific the evidence, the more useful the name. For example, a `GetActorAngle` result may support an angle-related role; using a value in `GetActorProperty` with `APROP_Health` may support a health-related role; passing a value to an API with a known argument type may support the corresponding contract type.
+The report lists variables by scope and shows the suggested name, confidence level, and explanation. The more specific the evidence, the more useful the suggested name. For example, a `GetActorAngle` result may support an angle-related role; using a value in `GetActorProperty` with `APROP_Health` may support a health-related role; passing a value to an API with a known argument type may support the corresponding contract type.
 
-If there is insufficient evidence, a variable may remain `local_N`, `argN`, or receive a neutral name. This is preferable to assigning a convincing-sounding but unsupported name. The report uses the following reference points: high confidence starts at 0.90, medium confidence at 0.75; specific scores should be read together with the explanation of the supporting evidence.
+If the evidence is insufficient, a variable may remain `local_N`, `argN`, or receive a neutral name. This is preferable to assigning a convincing-sounding but unsupported name. The report uses the following guidelines: high confidence starts at 0.90, medium confidence at 0.75; specific scores should be read together with the explanation of the supporting evidence.
 
 ### Numeric Provenance
 
-`Numeric_Provenance.json` links numeric literals to type sources and diagnostics. If an incorrect Fixed conversion is suspected, check:
+`Numeric_Provenance.json` links numeric literals to type sources and diagnostics. If you suspect an incorrect Fixed conversion, check:
 
-1. The original P-code and instruction offset;
-2. The value provenance and all reaching value paths;
+1. the original P-code and instruction offset;
+2. the value's provenance and all reaching value paths;
 3. API argument/return types;
-4. Subsequent arithmetic operations and the consumer of the result;
-5. The warning in the ACS output and the corresponding JSON entry.
+4. subsequent arithmetic operations and the consumer of the result;
+5. the warning in the ACS output and the corresponding JSON entry.
 
-Do not consider the presence of a Fixed warning as proof that a literal must be Fixed. Similarly, the absence of a warning does not replace semantic verification in critical code.
+Do not treat the presence of a Fixed warning as proof that a literal must be Fixed. Likewise, the absence of a warning does not replace checking the semantics of critical code.
 
 ## Accuracy, Limitations, and Safe Interpretation of Results
 
 - **Names are not original symbols.** In most cases, they are reconstructed semantic roles.
-- **Decompilation does not restore lost comments or formatting.** Not all decisions made by the original author can be inferred from bytecode.
-- **CFG may be ambiguous.** Some control-flow transitions or regions may require manual review.
-- **ACS types cannot always be distinguished unambiguously from `.o` files.** `int`/`bool`, enum, angle, and Fixed may require combined analysis of multiple sources.
-- **Fixed candidates are not automatic type assignments.** For disputed constants, use Numeric Provenance and the original P-code.
-- **The number's original radix cannot be recovered.** If the compiler retained only the numeric value, the original decimal/hexadecimal notation cannot be determined reliably.
-- **The library name may be a placeholder.** The `ALIB` marker does not guarantee that the original `#library` source text is stored in the object file.
-- **API profiles must not be mixed.** Use the database for the compiler/engine used to build the object file.
-- **GDCC support depends on the completeness and compatibility of the installed GDCC database.** The presence of individual GDCC paths in the code does not mean that every GDCC variant has been fully tested. GDCC format support is experimental.
+- **Decompilation does not restore lost comments or formatting.** Not every decision made by the original author can be inferred from bytecode.
+- **The control-flow graph may be ambiguous.** Some jumps or regions may require manual review.
+- **ACS types cannot always be distinguished unambiguously from `.o`.** `int`/`bool`, enum, angle, and Fixed may require joint analysis of multiple sources.
+- **Fixed candidates are not automatic type assignments.** For ambiguous constants, use Numeric Provenance and the original P-code.
+- **The radix used to write a number in the source cannot be recovered.** If the compiler retained only the numeric value, the original decimal/hexadecimal notation cannot be determined reliably.
+- **The library name may be a placeholder.** The `ALIB` marker does not guarantee that the original `#library` text is stored in the object file.
+- **Compiler detection and profile selection.** ACS Inspector / Decompiler automatically detects which compiler was used to build the object file and uses the corresponding data. Q-Zandronum has a separate profile that must be selected manually.
+- **GDCC support depends on the completeness and compatibility of the installed GDCC database.** The presence of individual GDCC code paths does not mean that every GDCC variant has been fully tested. GDCC format support is experimental.
 
 ## Troubleshooting
 
-### An Error Related to `tkinter` Appears on Launch
+### GUI Does Not Launch Because `tkinter` Is Missing
 
-Install a Python distribution that includes Tkinter. On some Linux distributions, the Tk GUI library is installed separately from the base Python package. Even CLI launches import Tkinter, so the module must be present.
+Install a Python distribution that includes Tkinter. On some Linux distributions, the Tk GUI library is installed separately from base Python. CLI modes (`--mode ...` with an input file or `--mode update-db`) work without Tkinter; without arguments, the script attempts to open the GUI and therefore requires Tkinter.
 
 ### Some ACC Functions or Constants Are Not Recognized
 
-Check the selected profile and the ACC Database tab. Click "Update libraries from repositories" or provide the correct path using `--acc-dir`. Make sure you are using the database for the required engine version.
+Check the selected profile and the ACC Database tab. Click **"Update libraries from repositories"** or **"Update libraries from folder"** and select the required repositories (`acc-master.zip`; `zandronum-master.zip`; `Q-Zandronum-master.zip`; `GDCC-master.zip`).
 
 ### A Q-Zandronum Object Is Analyzed as Standard ACC
 
-Select the Q-Zandronum profile in the GUI and verify that `ACC_Database/Q_Zandr_Database` is installed. Do not copy the standard UZDoom database there as a replacement.
+In the GUI, select the Q-Zandronum profile. In the CLI, add `--profile qz` to the analysis command, for example: `py ACS_Inspector_Decompiler.py --mode acs --profile qz input.o -o output.acs`. Make sure the separate `ACC_Database/Q_Zandr_Database` is installed. Do not copy the standard UZDoom database there as a replacement.
 
 ### The `#library` Name Does Not Match the Project
 
-If the name was automatically obtained from the file name, it is a placeholder. Check LOADACS/lump and specify the correct name using the GUI symbol map or `--library-name`.
+If the name was automatically obtained from the file name, it is a placeholder. Check LOADACS/lump and specify the correct name using a GUI symbol map or `--library-name`.
 
-### A Variable Received `local_N` or a Neutral Name
+### A Variable Was Assigned `local_N` or a Neutral Name
 
-This means that the available information was insufficient to safely infer a more specific role. Examine all variable usages, its arguments/return values, P-code, and Variable Analysis. Do not add heuristics based solely on the name of a specific project or function: a new rule must be applicable to general ACS patterns.
+This means the available information was insufficient to safely infer a more specific role. Review all uses of the variable, its arguments/return values, P-code, and Variable Analysis. Do not add a heuristic based only on the name of a specific project or function: a new rule should apply to general ACS patterns.
 
 ### A Number Is Unexpectedly Displayed as Fixed
 
-Check Numeric Provenance JSON, the P-code offset, and the value provenance path. Compare them with API contracts and neighboring operations.
+Check the Numeric Provenance JSON, the P-code offset, and the value's provenance path. Compare them with API contracts and adjacent operations.
 
 ## Data Structure Next to the Application
 
-After updating the databases, the following directories may appear next to the main Python file:
+After the databases are updated, the following directories should appear next to the main Python file:
 
 ```text
 ACS_Inspector_Decompiler.py
@@ -373,8 +620,9 @@ ACC_Database/
   UZDoom/
   Q_Zandr_Database/
 GDCC_Database/
+Database_Update_Sources.json
 ```
 
-The contents of these directories are generated by updating the corresponding repositories and may change independently of the Python script version. It is recommended to keep a backup of the configured database directory before manually replacing files or moving the installation.
+`Database_Update_Sources.json` stores the selected update source (local ZIP archives or official repositories) and the paths to the selected local archives. Local updates also save information about source snapshot identifiers in the database manifests. The contents of the databases are generated by updating the corresponding sources and may change independently of the Python script version.
 
 ---

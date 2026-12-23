@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ACS_Inspector_Decompiler v1.0.
+"""ACS_Inspector_Decompiler v1.0.1.
 
 Purpose
 =======
@@ -51,12 +51,15 @@ How the program is organized
    and is not fed back as new evidence into another object's local analysis.
 
 6. User interface, reports, and tests
-   ``DecompilerApp`` owns the Tkinter interface. Long-running file, rendering,
-   correlation, and export work is delegated to workers; worker results are
-   returned through queues so Tk widgets are updated on the GUI thread.
-   ``LineNumberedText`` supplies the editor gutter, syntax highlighting, and
-   search UI. The self-test functions near the end cover parser, formatter,
-   inference, and regression behavior. ``main`` dispatches GUI and CLI modes.
+   ``DecompilerApp`` owns the optional Tkinter interface. Tkinter is needed
+   only when the GUI is started; command-line modes remain available in
+   Python installations that do not include Tcl/Tk. Long-running file,
+   rendering, correlation, and export work is delegated to workers; worker
+   results are returned through queues so Tk widgets are updated on the GUI
+   thread. ``LineNumberedText`` supplies the editor gutter, syntax
+   highlighting, and search UI. The self-test functions near the end cover
+   parser, formatter, inference, and regression behavior. ``main`` dispatches
+   GUI and CLI modes.
 
 Evidence and compatibility rules
 ================================
@@ -106,21 +109,93 @@ import threading
 import time
 import traceback
 import shutil
+import shlex
+import subprocess
 import tempfile
 import tokenize
 import warnings
-import tkinter as tk
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timezone
 from collections import OrderedDict, defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
-from tkinter import font as tkfont
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+
+
+# Tkinter is an optional presentation-layer dependency.  The parser, analysis
+# engine, report exporters, and command-line interface must remain usable with
+# Python builds that were compiled without Tcl/Tk support (a common Linux
+# packaging choice).  Import it opportunistically instead of making every CLI
+# invocation depend on a working GUI installation.
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
+    from tkinter import font as tkfont
+except ImportError as tkinter_import_error:
+    TKINTER_AVAILABLE = False
+    TKINTER_IMPORT_ERROR = (
+        f"{type(tkinter_import_error).__name__}: {tkinter_import_error}"
+    )
+
+    class _TkinterUnavailableError(RuntimeError):
+        """Placeholder TclError raised only if GUI-only code is invoked."""
+
+    class _TkinterUnavailableWidget:
+        """Allow GUI class definitions without importing the optional Tk package."""
+
+        def __init__(self, *_args, **_kwargs):
+            raise _TkinterUnavailableError(
+                "Tkinter is not installed; the graphical interface is unavailable."
+            )
+
+    class _TkinterUnavailableNamespace:
+        """Provide Tk constants and inert widget names without loading Tcl/Tk.
+
+        The string constants are also used by lightweight editor/navigation
+        self-tests that exercise GUI methods with stand-in widgets.  Actual
+        widget construction still raises the explicit unavailable error.
+        """
+
+        BOTH = "both"
+        DISABLED = "disabled"
+        END = "end"
+        HORIZONTAL = "horizontal"
+        LEFT = "left"
+        NONE = "none"
+        NORMAL = "normal"
+        RIGHT = "right"
+        SOLID = "solid"
+        VERTICAL = "vertical"
+        WORD = "word"
+        X = "x"
+        Y = "y"
+        TclError = _TkinterUnavailableError
+        BooleanVar = _TkinterUnavailableWidget
+        Canvas = _TkinterUnavailableWidget
+        Menu = _TkinterUnavailableWidget
+        StringVar = _TkinterUnavailableWidget
+        Text = _TkinterUnavailableWidget
+        Tk = _TkinterUnavailableWidget
+        Toplevel = _TkinterUnavailableWidget
+
+    class _TkinterUnavailableTtkNamespace:
+        """Provide the ttk base class needed while defining GUI widget classes."""
+
+        Frame = _TkinterUnavailableWidget
+
+    # GUI methods are never called in CLI mode.  The shim only keeps module
+    # import and non-GUI self-tests safe; main() reports a clear error if a user
+    # explicitly tries to start the GUI without the dependency.
+    tk = _TkinterUnavailableNamespace()
+    ttk = _TkinterUnavailableTtkNamespace()
+    filedialog = messagebox = simpledialog = tkfont = None
+else:
+    TKINTER_AVAILABLE = True
+    TKINTER_IMPORT_ERROR = ""
 
 
 @lru_cache(maxsize=16384)
@@ -133,6 +208,43 @@ def _cached_re_compile(pattern: object, flags: int = 0):
     patterns available without modifying any private re-module settings.
     """
     return re.compile(pattern, flags)
+
+
+def _parse_acs_compatible_ast(source: str, *, mode: str = "eval") -> ast.AST:
+    """Parse ACS-derived text without exposing Python-only escape warnings.
+
+    ACS string literals may contain engine escapes such as ``\\c[red]``.
+    They are valid ACS data, so keep the input byte-for-byte unchanged and
+    suppress only Python's "invalid escape sequence" SyntaxWarnings while
+    parsing that text. Other warnings and SyntaxError failures retain their
+    normal behavior.
+    """
+    text = str(source)
+    if "\\" in text:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message=r".*invalid escape sequence.*", category=SyntaxWarning
+            )
+            return ast.parse(text, mode=mode)
+    return ast.parse(text, mode=mode)
+
+
+def _acs_literal_eval(node_or_string: object):
+    """Evaluate a Python-shaped literal without warning on valid ACS escapes.
+
+    ACS strings may contain engine escape sequences such as ``\\c[red]``.
+    Python's ``ast.literal_eval`` understands the quoted-string syntax but
+    emits a SyntaxWarning for these unknown-to-Python escapes. The backslash
+    is meaningful to ACS and must remain unchanged in reconstructed output,
+    so suppress only that parser warning while evaluating the literal.
+    """
+    if isinstance(node_or_string, str) and "\\" in node_or_string:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message=r".*invalid escape sequence.*", category=SyntaxWarning
+            )
+            return ast.literal_eval(node_or_string)
+    return ast.literal_eval(node_or_string)
 
 
 def _cached_re_search(pattern: object, string: object, flags: int = 0):
@@ -177,7 +289,7 @@ def _cached_re_split(pattern: object, string: object, maxsplit: int = 0, flags: 
 # stable symbolic names and argument semantics. They are compiler contracts,
 # not guesses from the decompiled project's source tree. Keep engine profiles
 # distinct: the same numeric ID may mean something different across runtimes.
-APP_VERSION = "v1.0"
+APP_VERSION = "v1.0.1"
 EDITOR_DARK_BACKGROUND = "#3F3F3F"
 EDITOR_DARK_FOREGROUND = "#DCDCCC"
 # P-code values are the enum order in UZDoom/acc/pcode.h.
@@ -4756,7 +4868,7 @@ def _acs_ast_unparse(node: ast.AST) -> str:
             if token.type != tokenize.STRING:
                 continue
             try:
-                token_value = ast.literal_eval(token.string)
+                token_value = _acs_literal_eval(token.string)
             except (SyntaxError, ValueError, TypeError):
                 continue
             if not isinstance(token_value, str):
@@ -6930,7 +7042,7 @@ def reattach_structured_acc_numeric_diagnostic_comments(
             normalized = _cached_re_sub(r"\|\|", " or ", normalized)
             normalized = _cached_re_sub(r"!(?!=)", " not ", normalized)
             try:
-                return ast.parse(normalized.strip(), mode="eval").body
+                return _parse_acs_compatible_ast(normalized.strip(), mode="eval").body
             except (SyntaxError, ValueError):
                 return None
 
@@ -7408,7 +7520,7 @@ def _expression_literal_is_fixed_to_integer_shift_source(expression: str, raw_va
     source = _cached_re_sub(r"^\s*return\s+", "", source, flags=re.IGNORECASE)
     source = _cached_re_sub(r";\s*//[^\n]*$", "", source).strip().rstrip(";").strip()
     try:
-        tree = ast.parse(source, mode="eval").body
+        tree = _parse_acs_compatible_ast(source, mode="eval").body
     except (SyntaxError, ValueError):
         return False
     parent_map: Dict[ast.AST, ast.AST] = {}
@@ -7472,13 +7584,13 @@ def _expression_literals_all_in_hard_integer_bitwise_context(
     source = _cached_re_sub(r"^\s*return\s+", "", source, flags=re.IGNORECASE)
     source = _cached_re_sub(r";\s*//[^\n]*$", "", source).strip().rstrip(";").strip()
     try:
-        tree = ast.parse(source, mode="eval").body
+        tree = _parse_acs_compatible_ast(source, mode="eval").body
     except (SyntaxError, ValueError):
         try:
             # Numeric emission can be attached to a complete assignment rather
             # than a bare expression. Parse that form too, preserving the
             # literal's exact AST ancestry inside the right-hand side.
-            tree = ast.parse(source, mode="exec")
+            tree = _parse_acs_compatible_ast(source, mode="exec")
         except (SyntaxError, ValueError):
             # If ACS-specific syntax prevents parsing, fall back conservatively
             # to the old whole-expression veto. Do not start emitting warnings
@@ -7761,7 +7873,7 @@ def _is_hard_integer_api_diagnostic_context(
     # strings such as class names that may themselves contain `!`, `&&` or `||`.
     source = _normalize_acs_logical_operators_for_python_ast(source)
     try:
-        tree = ast.parse(source, mode="eval").body
+        tree = _parse_acs_compatible_ast(source, mode="eval").body
     except (SyntaxError, ValueError):
         # Numeric emissions are often captured at the complete assignment
         # boundary (for example ``actorHealth = GetActorProperty(9020, ...)
@@ -7771,7 +7883,7 @@ def _is_hard_integer_api_diagnostic_context(
         # on the TID.  Keep the full statement AST: walking it still examines
         # each literal at its exact parent call and argument position.
         try:
-            statement_tree = ast.parse(source, mode="exec")
+            statement_tree = _parse_acs_compatible_ast(source, mode="exec")
         except (SyntaxError, ValueError):
             return False
         if not statement_tree.body:
@@ -7876,7 +7988,7 @@ def _numeric_literal_in_integer_variable_context(
 
     try:
         if is_branch:
-            tree = ast.parse(source, mode="eval").body
+            tree = _parse_acs_compatible_ast(source, mode="eval").body
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Compare):
                     continue
@@ -7898,7 +8010,7 @@ def _numeric_literal_in_integer_variable_context(
                         return True
             return False
 
-        tree = ast.parse(source, mode="exec")
+        tree = _parse_acs_compatible_ast(source, mode="exec")
         for statement in tree.body:
             if isinstance(statement, ast.Assign):
                 if any(isinstance(target, ast.Name) for target in statement.targets) and has_raw_literal(statement.value):
@@ -7925,10 +8037,10 @@ def _literal_occurrence_has_tid_or_index_role(expression: str, raw_value: int) -
     source = _cached_re_sub(r"!(?!=)", " not ", source)
     source = _cached_re_sub(r";\s*//[^\n]*$", "", source).strip().rstrip(";").strip()
     try:
-        tree = ast.parse(source, mode="eval").body
+        tree = _parse_acs_compatible_ast(source, mode="eval").body
     except (SyntaxError, ValueError):
         try:
-            parsed = ast.parse(source, mode="exec")
+            parsed = _parse_acs_compatible_ast(source, mode="exec")
         except (SyntaxError, ValueError):
             return False
         tree = parsed
@@ -10123,16 +10235,10 @@ def _parse_acs_expression(expression: str, *, mode: str = "eval") -> ast.AST:
     unknown to Python (for example \\c color codes). Parsing is used only for
     optional heuristics; invalid Python syntax still raises SyntaxError.
     """
-    # Most ACS expressions contain no backslash at all. Avoid the relatively
-    # expensive warning-filter context on that common path; invalid escape
-    # warnings can only originate from string literals containing backslashes.
+    # Most ACS expressions contain no backslash at all, so the shared helper
+    # keeps the common parse path free of a warning-filter context.
     python_expression = _acs_ternary_to_python(expression) if "?" in expression else expression
-    if "\\" not in python_expression:
-        tree = ast.parse(python_expression, mode=mode)
-    else:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(python_expression, mode=mode)
+    tree = _parse_acs_compatible_ast(python_expression, mode=mode)
 
     # Python AST preserves a string's value but discards whether ACS wrote it
     # with double quotes (string) or single quotes (one-character literal).
@@ -10466,9 +10572,9 @@ def _simple_affine_array_index_slot(expression: str) -> Optional[int]:
     if direct is not None:
         return direct
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SyntaxWarning)
-            root = ast.parse(_strip_outer_parentheses(str(expression).strip()), mode="eval").body
+        root = _parse_acs_compatible_ast(
+            _strip_outer_parentheses(str(expression).strip()), mode="eval"
+        ).body
     except (SyntaxError, ValueError, TypeError):
         return None
 
@@ -14584,12 +14690,56 @@ class ACCDatabase:
             return imported_name
         return fallback_values.get(value, expression)
 
+    AUDIO_CHANNEL_FALLBACK_CONSTANTS = {
+        0: "CHAN_AUTO",
+        1: "CHAN_WEAPON",
+        2: "CHAN_VOICE",
+        3: "CHAN_ITEM",
+        4: "CHAN_BODY",
+        5: "CHAN_5",
+        6: "CHAN_6",
+        7: "CHAN_7",
+        8: "CHAN_LISTENERZ",
+        16: "CHAN_MAYBE_LOCAL",
+        32: "CHAN_UI",
+        64: "CHAN_NOPAUSE",
+    }
+
+    def _audio_channel_constant_name(self, value: int) -> Optional[str]:
+        """Resolve one standard CHAN_* value without masking source conflicts.
+
+        Some installed ACC snapshots omit the stable sound-channel defines even
+        though the PlaySound-family API contract is present. Use the portable
+        spelling only when the selected database does not provide a conflicting
+        CHAN_* declaration. If a source declaration exists at this value, its
+        unambiguous spelling takes precedence; ambiguous aliases are resolved
+        only when they include the known canonical name.
+        """
+        exact = self.constant_name(value, "CHAN_")
+        if exact:
+            return exact
+
+        candidates = self.constant_name_candidates(value, "CHAN_")
+        fallback = self.AUDIO_CHANNEL_FALLBACK_CONSTANTS.get(int(value))
+        if not fallback:
+            return None
+        if candidates and fallback not in candidates:
+            return None
+
+        owner = self._constant_index_owner()
+        for declared_name, declared_value in owner.constants.items():
+            if str(declared_name).casefold() == fallback.casefold():
+                if int(declared_value) != int(value):
+                    return None
+                break
+        return fallback
+
     def _format_audio_channel(self, value: int, expression: str) -> str:
         """Restore CHAN_* base channels plus independent modifier bits.
 
         The low three bits select one channel enum (0..7); upper known bits
         are composable flags. Do not decompose CHAN_ITEM=3 into WEAPON|VOICE.
-        Unknown bits or an unresolved base channel remain numeric.
+        Unknown bits or an unresolved/conflicting channel remain numeric.
         """
         raw = int(value) & 0xFFFFFFFF
         base = raw & 0x7
@@ -14597,7 +14747,7 @@ class ACCDatabase:
         known_modifier_bits = (8 | 16 | 32 | 64)
         if modifiers & ~known_modifier_bits:
             return expression
-        base_name = self.constant_name(base, "CHAN_")
+        base_name = self._audio_channel_constant_name(base)
         if not base_name:
             return expression
         if not modifiers:
@@ -14605,7 +14755,7 @@ class ACCDatabase:
         modifier_names = []
         for bit in (8, 16, 32, 64):
             if modifiers & bit:
-                name = self.constant_name(bit, "CHAN_")
+                name = self._audio_channel_constant_name(bit)
                 if not name:
                     return expression
                 modifier_names.append(name)
@@ -15603,7 +15753,7 @@ class ACCDatabase:
                 ))
                 db.source_label = f"bundled ACC database: {bundled_database}"
                 db.warnings.append(
-                    "Используется комплектная база ACC_Database/UZDoom. Для обновления доступных определений нажмите «Обновить библиотеки из репозиториев»."
+                    "Используется комплектная база ACC_Database/UZDoom. Для обновления доступных определений нажмите «Обновить библиотеки из выбранных источников»."
                 )
                 return db
             except (OSError, ValueError, ParseError):
@@ -15622,7 +15772,7 @@ class ACCDatabase:
                 db.warnings.append(
                     "Используется встроенная совместимая база ZDoom/ACC. Она покрывает распространённые "
                     "CALLFUNC и Line Specials, но может не содержать расширения конкретной сборки UZDoom. "
-                    "Для получения актуальных объявлений UZDoom ACC нажмите «Обновить библиотеки из репозиториев». "
+                    "Для получения актуальных объявлений UZDoom ACC нажмите «Обновить библиотеки из выбранных источников». "
                     "Локальная совместимая база остаётся доступной, пока репозиторий не обновлён."
                 )
                 return db
@@ -15863,7 +16013,7 @@ class ACCDatabase:
         })
         db._rebuild_constant_index()
         db.warnings.append(
-            "Используется ограниченная встроенная база; для получения актуальных определений нажмите «Обновить библиотеки из репозиториев»."
+            "Используется ограниченная встроенная база; для получения актуальных определений нажмите «Обновить библиотеки из выбранных источников»."
         )
         return db
 
@@ -15967,7 +16117,7 @@ class ACCDatabase:
                 "",
                 "NATIVE P-CODE FUNCTIONS:",
                 ("  InternalFunctions[] table was not imported." if english else "  Таблица InternalFunctions[] не импортирована."),
-                ("  Click Update libraries from repositories to refresh the bundled ACC/API declarations." if english else "  Нажми «Обновить библиотеки из репозиториев», чтобы обновить объявления ACC/API."),
+                ("  Click Update libraries from selected sources to refresh the bundled ACC/API declarations." if english else "  Нажми «Обновить библиотеки из выбранных источников», чтобы обновить объявления ACC/API."),
                 ("  Only the fallback signatures listed in the decompiler are currently available." if english else "  Пока доступны только перечисленные в декомпиляторе fallback-сигнатуры."),
             ]
         if self.constants:
@@ -15990,11 +16140,8 @@ class ACCDatabase:
         return "\n".join(out)
 
 
-# ACC database auto-update. Use the requested UZDoom Forgejo source first;
-# if it is unavailable, fall back to the public ZDoom/acc mirror. The mirror
-# is identified honestly because its definitions may not include UZDoom-only
-# additions.
-# Use only the exact UZDoom ACC repository selected by the user. Do not
+# ACC database auto-update. Use only the exact UZDoom ACC repository selected
+# by the user. Do not
 # silently switch to a mirror if the authoritative Forgejo endpoint is offline.
 ACC_REMOTE_REPOSITORIES = (
     {
@@ -16022,21 +16169,10 @@ QZ_REMOTE_FILES = {
     "wikifiles/zspecial.acs": "zspecial.acs",
     "wikifiles/zdefs.acs": "zdefs.acs",
 }
-# Q-Zandronum is a Zandronum fork, so its isolated profile also needs the
-# ACC InternalFunctions[] table. Q-Zandronum does not keep the ACC compiler
-# source in its own repository; obtain the shared Zandronum-compatible
-# compiler table from the upstream ZDoom/acc repository and store it locally
-# as Q_Zandr_Database/sources/symbol.c. This is intentionally not borrowed
-# from the standard UZDoom cache.
-QZ_SYMBOL_REPOSITORY = {
-    "id": "github.com/ZDoom/acc",
-    "display": "ZDoom ACC symbol.c (GitHub)",
-    "api_url": "https://api.github.com/repos/ZDoom/acc/commits/master",
-    "raw_commit": "https://raw.githubusercontent.com/ZDoom/acc/{commit}/{file}",
-    "raw_branch": "https://raw.githubusercontent.com/ZDoom/acc/master/{file}",
-    "kind": "github",
-}
-QZ_SYMBOL_REMOTE_FILE = "symbol.c"
+# Q-Zandronum uses the same native ACC InternalFunctions[] table as the
+# standard profile. Reuse the validated symbol.c snapshot downloaded from the
+# UZDoom ACC repository; do not contact a second ACC compiler repository.
+QZ_SYMBOL_FILE = "symbol.c"
 # These files are not currently present in Q-Zandronum's wikifiles tree, but
 # try them as optional additions in case the repository adds them later.
 QZ_REMOTE_OPTIONAL_FILES = {
@@ -16538,6 +16674,47 @@ def load_qz_acc_database() -> Optional[ACCDatabase]:
     return database
 
 
+def _load_shared_uzdoom_symbol_source(
+    cache_dir: Optional[Path] = None,
+) -> Tuple[bytes, str, str, Dict[str, str]]:
+    """Load the hash-verified symbol.c snapshot already downloaded for UZDoom ACC."""
+    root = cache_dir or acc_cache_directory()
+    repository = ACC_REMOTE_REPOSITORIES[0]
+    manifest = _load_acc_manifest(root)
+    if (
+        str(manifest.get("profile", "standard")).casefold() != "standard"
+        or str(manifest.get("repository", "")) != repository["id"]
+    ):
+        raise ParseError(
+            "Для базы Q-Zandronum нужен symbol.c из установленного снимка UZDoom ACC. "
+            "Сначала обновите стандартную базу UZDoom ACC из репозитория."
+        )
+
+    commit = str(manifest.get("commit", ""))
+    files = manifest.get("files", {})
+    expected_hash = files.get(QZ_SYMBOL_FILE) if isinstance(files, dict) else None
+    source_path = root / "sources" / QZ_SYMBOL_FILE
+    if not commit or not expected_hash or not source_path.is_file():
+        raise ParseError(
+            "В локальном снимке UZDoom ACC отсутствует проверенный symbol.c. "
+            "Сначала обновите стандартную базу UZDoom ACC из репозитория."
+        )
+    try:
+        source_bytes = source_path.read_bytes()
+    except OSError as exc:
+        raise ParseError(f"Не удалось прочитать общий UZDoom ACC symbol.c: {exc}") from exc
+    actual_hash = hashlib.sha256(source_bytes).hexdigest()
+    if actual_hash.lower() != str(expected_hash).lower():
+        raise ParseError(
+            "Локальный UZDoom ACC symbol.c не соответствует manifest.json. "
+            "Повторно обновите стандартную базу UZDoom ACC."
+        )
+    if not source_bytes:
+        raise ParseError("Локальный UZDoom ACC symbol.c пуст.")
+
+    return source_bytes, commit, str(manifest.get("commit_date", "")), repository
+
+
 def _cached_acc_sources_are_valid(cache_dir: Path, manifest: Dict[str, object]) -> bool:
     """Check that every source file recorded by the selected profile manifest is intact."""
     expected_files = manifest.get("files")
@@ -16699,6 +16876,14 @@ def _rebuild_acc_database_from_cached_sources(
             except (OSError, UnicodeError, json.JSONDecodeError):
                 cached_profile_id = "standard"
         database.profile_id = "qz" if cached_profile_id in {"qz", "q-zandronum", "q_zandronum"} else "standard"
+        local_source_roots = manifest.get("source_roots", {})
+        local_source_mode = str(manifest.get("source_mode", "")).casefold() == "local"
+        if local_source_mode and isinstance(local_source_roots, dict):
+            if database.profile_id == "qz" and local_source_roots.get("qzandronum"):
+                source_label = f"Local Q-Zandronum archive: {local_source_roots['qzandronum']}"
+            elif local_source_roots.get("uzdoom_acc"):
+                source_label = f"Local UZDoom ACC archive: {local_source_roots['uzdoom_acc']}"
+            database.source_label = source_label
 
         optional_define_files = ("zdefs.acs", "zwvars.acs", "zcommon.acs")
         for optional in optional_define_files:
@@ -16720,10 +16905,16 @@ def _rebuild_acc_database_from_cached_sources(
             symbol_text = symbol_path.read_text(encoding="utf-8-sig", errors="replace")
             symbol_source_label = source_label
             if database.profile_id == "qz":
-                symbol_repository = str(manifest.get("symbol_repository", "ZDoom/acc"))
+                symbol_repository = str(manifest.get("symbol_repository", ACC_REMOTE_REPOSITORIES[0]["id"]))
                 symbol_commit = str(manifest.get("symbol_commit", ""))
-                if symbol_commit:
+                if local_source_mode and isinstance(local_source_roots, dict) and local_source_roots.get("uzdoom_acc"):
+                    symbol_source_label = (
+                        f"Shared local UZDoom ACC archive: {local_source_roots['uzdoom_acc']}"
+                    )
+                elif symbol_commit:
                     symbol_source_label = f"{symbol_repository} @ {symbol_commit[:12]}"
+            elif local_source_mode and isinstance(local_source_roots, dict) and local_source_roots.get("uzdoom_acc"):
+                symbol_source_label = f"Local UZDoom ACC archive: {local_source_roots['uzdoom_acc']}"
             database.native_functions = ACCDatabase.parse_internal_functions_source(
                 symbol_text, f"{symbol_source_label} / {symbol_path.name}"
             )
@@ -16752,11 +16943,19 @@ def _rebuild_acc_database_from_cached_sources(
                             )
                 zandronum_repo = str(manifest.get("zandronum_repository", ""))
                 zandronum_commit = str(manifest.get("zandronum_commit", ""))
-                zandronum_label = f"{zandronum_repo} @ {zandronum_commit[:12]} / src/p_acs.cpp"
+                if local_source_mode and isinstance(local_source_roots, dict) and local_source_roots.get("zandronum"):
+                    zandronum_label = (
+                        f"Local Zandronum archive: {local_source_roots['zandronum']}!/src/p_acs.cpp"
+                    )
+                    database.zandronum_source_repository = f"local:{local_source_roots['zandronum']}"
+                else:
+                    zandronum_label = f"{zandronum_repo} @ {zandronum_commit[:12]} / src/p_acs.cpp"
+                    database.zandronum_source_repository = zandronum_repo
                 database.import_zandronum_runtime_source(zandronum_text, zandronum_label, related_sources)
-                database.zandronum_source_repository = zandronum_repo
                 database.zandronum_source_commit = zandronum_commit
-                database.zandronum_source_commit_date = str(manifest.get("zandronum_commit_date", ""))
+                database.zandronum_source_commit_date = (
+                    "" if local_source_mode else str(manifest.get("zandronum_commit_date", ""))
+                )
         if database.profile_id == "qz":
             database.configure_qz_profile_semantics()
         if database.profile_id == "qz" and not database.native_source_path:
@@ -16764,9 +16963,20 @@ def _rebuild_acc_database_from_cached_sources(
                 "В локальном профиле Q-Zandronum отсутствует ACC symbol.c/InternalFunctions[]. "
                 "Доступны только проверенные QZ fallback-сигнатуры; обновите базу ACC из репозиториев."
             )
-        database.source_repository = repo
-        database.source_commit = commit
-        database.source_commit_date = str(manifest.get("commit_date", ""))
+        if local_source_mode and isinstance(local_source_roots, dict):
+            source_root_key = "qzandronum" if database.profile_id == "qz" else "uzdoom_acc"
+            source_root_value = local_source_roots.get(source_root_key)
+            database.source_repository = f"local:{source_root_value}" if source_root_value else repo
+            snapshot_ids = manifest.get("source_snapshot_ids", {})
+            database.source_commit = str(
+                snapshot_ids.get(source_root_key, commit)
+                if isinstance(snapshot_ids, dict) else commit
+            )
+            database.source_commit_date = ""
+        else:
+            database.source_repository = repo
+            database.source_commit = commit
+            database.source_commit_date = str(manifest.get("commit_date", ""))
         database.source_label = source_label
         database.warnings = [
             warning for warning in database.warnings
@@ -16836,10 +17046,27 @@ def load_cached_acc_database(cache_dir: Optional[Path] = None) -> Optional[ACCDa
             database.profile_id = "qz" if profile_id == "qz" else "standard"
             commit = str(manifest.get("commit", ""))
             repo = str(manifest.get("repository", ""))
-            database.source_commit = commit
-            database.source_repository = repo
-            database.source_commit_date = str(manifest.get("commit_date", ""))
-            database.source_label = f"{repo or 'ACC'} @ {commit[:12]}" if commit else "Сохранённая база ACC"
+            local_roots = manifest.get("source_roots", {})
+            local_snapshot_ids = manifest.get("source_snapshot_ids", {})
+            if str(manifest.get("source_mode", "")).casefold() == "local" and isinstance(local_roots, dict):
+                root_key = "qzandronum" if database.profile_id == "qz" else "uzdoom_acc"
+                local_root = local_roots.get(root_key)
+                local_commit = (
+                    local_snapshot_ids.get(root_key, commit)
+                    if isinstance(local_snapshot_ids, dict) else commit
+                )
+                database.source_repository = f"local:{local_root}" if local_root else repo
+                database.source_commit = str(local_commit)
+                database.source_commit_date = ""
+                database.source_label = (
+                    f"Local {'Q-Zandronum' if database.profile_id == 'qz' else 'UZDoom ACC'} source: {local_root}"
+                    if local_root else "Local compiler source snapshot"
+                )
+            else:
+                database.source_commit = commit
+                database.source_repository = repo
+                database.source_commit_date = str(manifest.get("commit_date", ""))
+                database.source_label = f"{repo or 'ACC'} @ {commit[:12]}" if commit else "Сохранённая база ACC"
         database.warnings = [w for w in database.warnings if "встроенная совместимая база" not in w.lower()]
         return database
     except (OSError, ValueError, TypeError, json.JSONDecodeError, KeyError) as exc:
@@ -16892,7 +17119,7 @@ def update_acc_database_from_repository(
 ) -> Tuple[str, ACCDatabase, str]:
     """Refresh the shared UZDoom/Zandronum ACC profile atomically.
 
-    The existing "Update libraries from repositories" action downloads the
+    The existing "Update libraries from selected sources" action downloads the
     authoritative UZDoom ACC snapshot and a commit-pinned Zandronum runtime
     source snapshot. Parsing, conflict detection and persistence happen only
     here; normal decompilation uses the local serialized database.
@@ -17214,33 +17441,31 @@ def update_acc_database_from_repository(
 def update_qz_acc_database_from_repository(
     *,
     cache_dir: Optional[Path] = None,
+    shared_acc_cache_dir: Optional[Path] = None,
     http_getter=None,
     progress=None,
 ) -> Tuple[str, ACCDatabase, str]:
-    """Refresh the isolated Q-Zandronum profile and its ACC native table.
+    """Refresh the isolated Q-Zandronum profile using the shared UZDoom ACC native table.
 
     Q-Zandronum's compiler-facing definitions are published as
-    wikifiles/zspecial.acs and wikifiles/zdefs.acs. Its isolated profile also
-    requires symbol.c from the Zandronum-compatible ZDoom/acc compiler source.
-    All three files are stored under ACC_Database/Q_Zandr_Database; the standard
-    UZDoom cache is never used as a fallback.
+    wikifiles/zspecial.acs and wikifiles/zdefs.acs. Its native InternalFunctions[]
+    table is reused from the hash-verified symbol.c snapshot already downloaded
+    for UZDoom ACC. Only Q-Zandronum's own definitions are fetched here.
     """
     get_bytes = http_getter or _http_get_bytes
     root = cache_dir or qz_acc_cache_directory()
     manifest = _load_acc_manifest(root)
     cached_db = load_cached_acc_database(root)
     repository = QZ_REMOTE_REPOSITORY
-    symbol_repository = QZ_SYMBOL_REPOSITORY
+    symbol_source, symbol_commit, symbol_commit_date, symbol_repository = (
+        _load_shared_uzdoom_symbol_source(shared_acc_cache_dir)
+    )
 
     if progress:
+        progress(f"Использую общий {symbol_repository['display']} / {QZ_SYMBOL_FILE}...")
         progress(f"Проверяю {repository['display']}...")
     api_data = get_bytes(repository["api_url"])
     commit, commit_date = _extract_repo_commit(repository, api_data)
-
-    if progress:
-        progress(f"Проверяю {symbol_repository['display']}...")
-    symbol_api_data = get_bytes(symbol_repository["api_url"])
-    symbol_commit, symbol_commit_date = _extract_repo_commit(symbol_repository, symbol_api_data)
 
     same_commit = (
         str(manifest.get("repository", "")) == repository["id"]
@@ -17263,7 +17488,7 @@ def update_qz_acc_database_from_repository(
             f"Папка базы: {root}"
         )
 
-    source_files: Dict[str, bytes] = {}
+    source_files: Dict[str, bytes] = {QZ_SYMBOL_FILE: symbol_source}
 
     def download_required_file(remote_path: str, local_name: str, source_repo: Dict[str, str], source_sha: str) -> bytes:
         if progress:
@@ -17288,12 +17513,6 @@ def update_qz_acc_database_from_repository(
         source_files[local_name] = download_required_file(
             remote_path, local_name, repository, commit
         )
-
-    # symbol.c is mandatory for Q-Zandronum. Without InternalFunctions[] the
-    # native P-code argument counts/return behavior cannot be decoded reliably.
-    source_files[QZ_SYMBOL_REMOTE_FILE] = download_required_file(
-        QZ_SYMBOL_REMOTE_FILE, QZ_SYMBOL_REMOTE_FILE, symbol_repository, symbol_commit
-    )
 
     # Optional files are isolated in this profile too. Missing files are
     # expected for the current Q-Zandronum tree and do not trigger fallbacks.
@@ -17320,13 +17539,13 @@ def update_qz_acc_database_from_repository(
                 f"{repository['display']} @ {commit[:12]} / wikifiles/{optional}",
             )
 
-    symbol_text = source_files[QZ_SYMBOL_REMOTE_FILE].decode("utf-8-sig", errors="replace")
+    symbol_text = source_files[QZ_SYMBOL_FILE].decode("utf-8-sig", errors="replace")
     database.native_functions = ACCDatabase.parse_internal_functions_source(
         symbol_text,
-        f"{symbol_repository['display']} @ {symbol_commit[:12]} / {QZ_SYMBOL_REMOTE_FILE}",
+        f"{symbol_repository['display']} @ {symbol_commit[:12]} / {QZ_SYMBOL_FILE}",
     )
     database.native_source_path = (
-        f"{symbol_repository['display']} @ {symbol_commit[:12]} / {QZ_SYMBOL_REMOTE_FILE}"
+        f"{symbol_repository['display']} @ {symbol_commit[:12]} / {QZ_SYMBOL_FILE}"
     )
     database.files_loaded.append(database.native_source_path)
     database.configure_qz_profile_semantics()
@@ -17349,14 +17568,12 @@ def update_qz_acc_database_from_repository(
         "commit_date": commit_date,
         "symbol_repository": symbol_repository["id"],
         "symbol_repository_display": symbol_repository["display"],
-        "symbol_branch": "master",
         "symbol_commit": symbol_commit,
         "symbol_commit_date": symbol_commit_date,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "files": hashes,
         "remote_paths": {
             **{local: remote for remote, local in QZ_REMOTE_FILES.items()},
-            QZ_SYMBOL_REMOTE_FILE: QZ_SYMBOL_REMOTE_FILE,
         },
     }
     # Remove obsolete or stale compiler-table files from older/manual imports
@@ -17385,7 +17602,7 @@ def update_qz_acc_database_from_repository(
         f"Репозиторий Q-Zandronum: {repository['display']}\n"
         f"Commit: {commit[:12]}\n"
         f"Дата commit: {commit_date or 'не указана'}\n\n"
-        f"Таблица native P-code: {symbol_repository['display']}\n"
+        f"Таблица native P-code: {symbol_repository['display']} (общий источник UZDoom ACC)\n"
         f"symbol.c commit: {symbol_commit[:12]}\n"
         f"Дата symbol.c: {symbol_commit_date or 'не указана'}\n\n"
         f"Line Specials: {len(database.line_specials)}\n"
@@ -17397,7 +17614,7 @@ def update_qz_acc_database_from_repository(
     return "updated", database, message
 
 
-def update_acc_profiles_from_repositories(*, progress=None) -> Dict[str, Tuple[Optional[str], Optional[ACCDatabase], str, Optional[str]]]:
+def update_acc_profiles_from_repositories(*, progress=None, http_getter=None) -> Dict[str, Tuple[Optional[str], Optional[ACCDatabase], str, Optional[str]]]:
     """Update standard and Q-Zandronum ACC profiles independently.
 
     Each profile is attempted even if the other repository fails. A failed
@@ -17407,7 +17624,9 @@ def update_acc_profiles_from_repositories(*, progress=None) -> Dict[str, Tuple[O
     try:
         if progress:
             progress("Обновляю общий профиль UZDoom / Zandronum...")
-        status, database, message = update_acc_database_from_repository(progress=progress)
+        status, database, message = update_acc_database_from_repository(
+            progress=progress, http_getter=http_getter
+        )
         database.profile_id = "standard"
         results["standard"] = (status, database, message, None)
     except Exception as exc:
@@ -17417,7 +17636,7 @@ def update_acc_profiles_from_repositories(*, progress=None) -> Dict[str, Tuple[O
         if progress:
             progress("Обновляю отдельный профиль Q-Zandronum...")
         status, database, message = update_qz_acc_database_from_repository(
-            cache_dir=qz_acc_cache_directory(), progress=progress
+            cache_dir=qz_acc_cache_directory(), progress=progress, http_getter=http_getter
         )
         database.profile_id = "qz"
         results["qz"] = (status, database, message, None)
@@ -17811,7 +18030,7 @@ def _gdcc_acs_eval_integer(expression: str, values: Dict[str, int]) -> Optional[
     if not expr:
         return None
     try:
-        node = ast.parse(expr, mode="eval").body
+        node = _parse_acs_compatible_ast(expr, mode="eval").body
     except (SyntaxError, ValueError):
         return None
 
@@ -21128,8 +21347,8 @@ def localize_multi_object_evidence(text: object, language: str = "en") -> str:
             "Parameters refined heuristically within a connected LOAD graph",
         "Исходное имя не сохранено в .o; недостаточно данных для безопасной догадки.":
             "The original name is not stored in the .o file; there is not enough evidence for a safe guess.",
-        "Используется ограниченная встроенная база; для получения актуальных определений нажмите «Обновить библиотеки из репозиториев».":
-            "A limited bundled database is in use; select 'Update libraries from repositories' to fetch current declarations.",
+        "Используется ограниченная встроенная база; для получения актуальных определений нажмите «Обновить библиотеки из выбранных источников».":
+            "A limited bundled database is in use; select 'Update libraries from selected sources' to fetch current declarations.",
         "В файле не найдены записи скриптов (SPTR или старая script directory)":
             "No script records (SPTR or legacy script directory) were found in this file.",
     }
@@ -23927,7 +24146,7 @@ def infer_angle_script_variables(
 def _acs_string_literal_value(expression: str) -> Optional[str]:
     """Decode the value represented by one ACS string-literal expression, returning None when it is not a literal."""
     try:
-        value = ast.literal_eval(expression.strip())
+        value = _acs_literal_eval(expression.strip())
     except (ValueError, SyntaxError):
         return None
     return value if isinstance(value, str) else None
@@ -24254,7 +24473,7 @@ def _format_setactorvelocity_fixed_expression_literals(
     """
     source = str(expression)
     try:
-        tree = ast.parse(source, mode="eval").body
+        tree = _parse_acs_compatible_ast(source, mode="eval").body
     except (SyntaxError, ValueError):
         return source, set(), set()
 
@@ -30470,7 +30689,7 @@ class ACSFile:
                     # additive unit-stride slot when the other term is a
                     # variable multiplied by a positive constant > 1.
                     try:
-                        subscript_root = ast.parse(
+                        subscript_root = _parse_acs_compatible_ast(
                             _strip_outer_parentheses(nested_indices[0].strip()),
                             mode="eval",
                         ).body
@@ -31273,7 +31492,7 @@ class ACSFile:
                 if not inventory_match or not _cached_re_search(r"<<\s*(?:0[xX][0-9A-Fa-f]+|\d+)", expression):
                     continue
                 try:
-                    inventory_class = ast.literal_eval(inventory_match.group(1))
+                    inventory_class = _acs_literal_eval(inventory_match.group(1))
                 except (ValueError, SyntaxError):
                     continue
                 parts = [part for part in _cached_re_split(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])", str(inventory_class)) if part]
@@ -80021,6 +80240,66 @@ def build_multi_object_variable_identity_layer(
     return layer
 
 
+def attach_multi_object_variable_identity_layer(
+    objects: List[MultiObjectFileIndex],
+    merged_index: MultiObjectMergedWorkspaceIndex,
+    overlays: Dict[str, Dict[str, object]],
+) -> MultiObjectVariableIdentityLayer:
+    """Attach the final cross-object variable identity layer to overlays.
+
+    This is shared by the GUI worker and CLI so both expose identical identity
+    evidence, resolved names, and per-object diagnostics after correlation.
+    """
+    identity_layer = build_multi_object_variable_identity_layer(objects, merged_index)
+    merged_index.variable_identity_layer = identity_layer
+    for item in objects:
+        object_path = str(Path(item.path).resolve())
+        overlay = overlays.setdefault(object_path, {})
+        overlay["variable_name_overrides_by_region"] = {
+            int(region_offset): {
+                int(slot): dict(payload) for slot, payload in slots.items()
+            }
+            for region_offset, slots in identity_layer.overrides_by_object_region.get(object_path, {}).items()
+        }
+        overlay["variable_identity_total"] = len(item.variable_identities)
+        overlay["linked_variable_identity_count"] = sum(
+            1 for identity_id in item.variable_identities
+            if any(identity_id in (link.source_id, link.target_id) for link in identity_layer.links)
+        )
+        overlay["resolved_variable_identity_count"] = sum(
+            1 for identity_id in item.variable_identities
+            if identity_id in identity_layer.resolved_names_by_id
+        )
+        overlay["variable_identity_link_count"] = sum(
+            1 for link in identity_layer.links
+            if identity_layer.variables_by_id[link.source_id].object_path == object_path
+            or identity_layer.variables_by_id[link.target_id].object_path == object_path
+        )
+        overlay["variable_identity_conflict_count"] = identity_layer.conflicting_component_count
+        overlay["variable_identity_workspace_total"] = len(identity_layer.variables_by_id)
+        overlay["variable_identity_evidence_count"] = sum(
+            len(identity_layer.evidence_by_id.get(identity_id, ()))
+            for identity_id in item.variable_identities
+        )
+        overlay["cross_object_variable_evidence_count"] = sum(
+            1 for identity_id in item.variable_identities
+            for evidence_item in identity_layer.evidence_by_id.get(identity_id, ())
+            if evidence_item.source == "cross_object_variable_evidence"
+        )
+        overlay["variable_identity_links_total"] = len(identity_layer.links)
+        overlay["variable_identity_resolved_total"] = len(identity_layer.resolved_names_by_id)
+        overlay["variable_identity_evidence_total"] = sum(
+            len(items) for items in identity_layer.evidence_by_id.values()
+        )
+        overlay["cross_object_variable_evidence_total"] = sum(
+            1 for items in identity_layer.evidence_by_id.values()
+            for evidence_item in items
+            if evidence_item.source == "cross_object_variable_evidence"
+        )
+        overlay["variable_identity_conflicts_total"] = identity_layer.conflicting_component_count
+    return identity_layer
+
+
 def _multi_object_numeric_node_id(object_path: str, region_start: int, node_id: str) -> str:
     """Namespace a local graph node without losing object/region provenance."""
     canonical = os.path.normcase(str(Path(object_path).resolve()))
@@ -81686,6 +81965,56 @@ def format_multi_object_correlation_report(
     return "\n".join(lines) + "\n"
 
 
+def format_multi_object_candidate_table(
+    candidates: List[MultiObjectCorrelationCandidate],
+    language: str = "en",
+) -> str:
+    """Format the shared GUI/CLI function-candidate table.
+
+    Candidate order is preserved exactly as supplied by
+    ``correlate_multi_object_indexes`` so the text export and GUI list show
+    the same rows in the same order. Only presentation is changed; candidate
+    scores, levels, and acceptance rules remain owned by the correlation engine.
+    """
+    if language == "ru":
+        headers = ("Уровень", "Уверенность", "Функция", "Объект A", "Объект B", "Аргументы", "Структура")
+        empty_message = "Совпадений не найдено."
+    else:
+        headers = ("Level", "Confidence", "Function", "Object A", "Object B", "Arguments", "Structure")
+        empty_message = "No correlation candidates were found."
+
+    rows = []
+    for candidate in candidates:
+        structure = (
+            "—"
+            if candidate.structural_similarity is None
+            else f"{candidate.structural_similarity:.2f}"
+        )
+        rows.append((
+            str(candidate.level),
+            f"{candidate.confidence:.0%}",
+            candidate.function_name,
+            Path(candidate.left_path).name,
+            Path(candidate.right_path).name,
+            str(candidate.argc),
+            structure,
+        ))
+
+    if not rows:
+        return empty_message + "\n"
+
+    widths = [
+        max(len(headers[column]), *(len(row[column]) for row in rows))
+        for column in range(len(headers))
+    ]
+
+    def format_row(values: Tuple[str, ...]) -> str:
+        return " | ".join(value.ljust(widths[index]) for index, value in enumerate(values))
+
+    separator = "-+-".join("-" * width for width in widths)
+    return "\n".join((format_row(headers), separator, *(format_row(row) for row in rows))) + "\n"
+
+
 def format_multi_object_merged_index_report(
     objects: List[MultiObjectFileIndex],
     merged_index: Optional[MultiObjectMergedWorkspaceIndex],
@@ -81817,12 +82146,20 @@ def format_multi_object_merged_index_report(
                 f"{name}: {Path(declaration_path).name}#{declaration_index} -> "
                 f"{Path(definition_path).name}#{definition_index}"
             )
-    lines += ["", "CORRELATION CANDIDATES:"]
+    lines += ["", "CORRELATION CANDIDATES (GUI TABLE):"]
+    lines.extend(format_multi_object_candidate_table(candidates, language).rstrip("\n").splitlines())
+    lines += ["", "CORRELATION CANDIDATE DETAILS:"]
+    if not candidates:
+        lines.append("(none)")
     for candidate in candidates:
         lines.append(
             f"{candidate.function_name}({candidate.argc}): {Path(candidate.left_path).name} <-> "
             f"{Path(candidate.right_path).name}; L{candidate.level}; "
             f"{candidate.confidence:.0%}; {localize_multi_object_evidence(candidate.status, language)}"
+        )
+        lines.extend(
+            f"    - {localize_multi_object_evidence(item, language)}"
+            for item in candidate.evidence
         )
     return "\n".join(lines) + "\n"
 
@@ -81862,7 +82199,7 @@ UI_TRANSLATIONS_EN = {
     "Сильные кандидаты": "High-confidence candidates",
     "Кандидаты среднего уровня": "Medium-confidence candidates",
     "Отвергнутые совпадения": "Rejected matches",
-    "Обновить библиотеки из репозиториев": "Update libraries from repositories",
+    "Обновить библиотеки из выбранных источников": "Update libraries from selected sources",
     "Проверка ACC...": "Checking ACC...",
     "Проверка GDCC...": "Checking GDCC...",
     "Загрузить карту имён JSON": "Load JSON name map",
@@ -81924,10 +82261,46 @@ class ToolTip:
         self.window = window = tk.Toplevel(self.widget)
         window.wm_overrideredirect(True)
         window.attributes("-topmost", True)
-        label = ttk.Label(window, text=value, padding=(8, 5), relief="solid")
+
+        # Keep long tooltips readable and inside the visible desktop area.
+        # A fixed wrap length prevents the local-update tooltip from extending
+        # beyond the right edge when its button is placed at the end of the row.
+        try:
+            screen_width = max(240, int(self.widget.winfo_vrootwidth()))
+            screen_height = max(240, int(self.widget.winfo_vrootheight()))
+            screen_left = int(self.widget.winfo_vrootx())
+            screen_top = int(self.widget.winfo_vrooty())
+        except (tk.TclError, TypeError, ValueError):
+            screen_width = max(240, int(self.widget.winfo_screenwidth()))
+            screen_height = max(240, int(self.widget.winfo_screenheight()))
+            screen_left = 0
+            screen_top = 0
+
+        max_tooltip_width = max(200, min(420, screen_width - 24))
+        label = ttk.Label(
+            window,
+            text=value,
+            padding=(8, 5),
+            relief="solid",
+            wraplength=max_tooltip_width - 24,
+            justify=tk.LEFT,
+        )
         label.pack()
+        window.update_idletasks()
+
+        tooltip_width = window.winfo_reqwidth()
+        tooltip_height = window.winfo_reqheight()
+        screen_right = screen_left + screen_width
+        screen_bottom = screen_top + screen_height
+
         x = self.widget.winfo_rootx() + 8
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        x = min(max(x, screen_left + 8), screen_right - tooltip_width - 8)
+
+        widget_top = self.widget.winfo_rooty()
+        y = widget_top + self.widget.winfo_height() + 4
+        if y + tooltip_height > screen_bottom - 8:
+            y = widget_top - tooltip_height - 4
+        y = min(max(y, screen_top + 8), screen_bottom - tooltip_height - 8)
         window.geometry(f"+{x}+{y}")
 
     def hide(self, _event=None):
@@ -83930,6 +84303,73 @@ def configure_multi_object_workspace_styles(
     return light
 
 
+def multi_object_correlation_round_limit(
+    objects: List[MultiObjectFileIndex],
+    merged_index: MultiObjectMergedWorkspaceIndex,
+) -> int:
+    """Bound semantic propagation by the largest real cross-object component.
+
+    A workspace full of unrelated files must not perform dozens of redundant
+    whole-set passes. Only confirmed loader/function or imported/exported map
+    symbol edges connect objects for semantic propagation; name/arity-only
+    heuristic candidates are deliberately excluded.
+    """
+    parent = {
+        str(Path(item.path).resolve()): str(Path(item.path).resolve())
+        for item in objects
+    }
+
+    def find(path: str) -> str:
+        root = path
+        while parent[root] != root:
+            root = parent[root]
+        while parent[path] != path:
+            next_path = parent[path]
+            parent[path] = root
+            path = next_path
+        return root
+
+    def union(left: str, right: str) -> None:
+        left = str(Path(left).resolve())
+        right = str(Path(right).resolve())
+        if left not in parent or right not in parent:
+            return
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    has_confirmed_links = bool(
+        merged_index.resolved_module_links or merged_index.resolved_function_links
+        or any(merged_index.resolved_map_variable_links_by_object.values())
+        or any(merged_index.resolved_map_array_links_by_object.values())
+    )
+    if not has_confirmed_links:
+        # One semantic overlay pass can still apply object-local function
+        # signatures. With no cross-object bindings there is no information
+        # that could propagate on a later pass.
+        return 1
+
+    for link in merged_index.resolved_module_links:
+        union(link.importer_path, link.provider_path)
+    for link in merged_index.resolved_function_links:
+        union(link.importer_path, link.provider_path)
+    for importer_path, imports in merged_index.resolved_map_variable_links_by_object.items():
+        for link in imports.values():
+            if isinstance(link, dict) and link.get("source_path"):
+                union(importer_path, str(link["source_path"]))
+    for importer_path, imports in merged_index.resolved_map_array_links_by_object.items():
+        for link in imports.values():
+            if isinstance(link, dict) and link.get("source_path"):
+                union(importer_path, str(link["source_path"]))
+
+    component_sizes: Dict[str, int] = {}
+    for path in parent:
+        root = find(path)
+        component_sizes[root] = component_sizes.get(root, 0) + 1
+    largest_component = max(component_sizes.values(), default=1)
+    return max(3, min(len(objects) + 1, largest_component + 1))
+
+
 class DecompilerApp(tk.Tk):
     """Main Tkinter application and coordinator for the decompiler UI.
     The window exposes the primary single-object tabs (pseudo-ACS, P-code,
@@ -84041,8 +84481,13 @@ class DecompilerApp(tk.Tk):
         row1.pack(fill=tk.X)
         self._add_button(row1, "open", ("Открыть ACS .o", "Open ACS .o"), self.open_file)
         self.acc_update_button = self._add_button(
-            row1, "update_libraries", ("Обновить библиотеки из репозиториев", "Update libraries from repositories"),
+            row1, "update_libraries", ("Обновить библиотеки из выбранных источников", "Update libraries from selected sources"),
             self.update_libraries_from_repositories, padx=(8, 0)
+        )
+        self.acc_folder_update_button = self._add_button(
+            row1, "update_libraries_folder",
+            ("Обновить библиотеки из папки", "Update libraries from folder"),
+            self.update_libraries_from_folder, padx=(8, 0)
         )
         self.profile_standard_button = self._add_button(
             row1, "profile_standard", ("● UZDoom / Zandronum", "● UZDoom / Zandronum"),
@@ -84066,6 +84511,10 @@ class DecompilerApp(tk.Tk):
         row2.pack(fill=tk.X, pady=(6, 0))
         self._add_button(row2, "load_symbols", ("Загрузить карту имён JSON", "Load JSON name map"), self.load_symbol_map)
         self._add_button(row2, "export_symbols", ("Экспорт подсказок имён JSON", "Export JSON name suggestions"), self.save_symbol_suggestions, padx=(8, 0))
+        self._add_button(
+            row2, "open_cli", ("Перейти в CLI", "Open CLI"),
+            self.open_cli_terminal, padx=(18, 0)
+        )
 
         # This separate frame provides multi-object linking without changing
         # the ordinary one-object open/decompile workflow.
@@ -84118,16 +84567,20 @@ class DecompilerApp(tk.Tk):
                 "Opens compiled ACS object files with the .o extension only."
             )),
             ToolTip(self.buttons["update_libraries"], lambda: self.tr(
-                "Обновляет UZDoom ACC, отдельную базу Q-Zandronum и GDCC_Database из официальных репозиториев. GDCC-файлы преобразуются в локальные JSON-таблицы Compiler, ACS_Front и C_Front. Каждая база обновляется независимо; ошибка одного репозитория не повреждает остальные.",
-                "Updates UZDoom ACC, the isolated Q-Zandronum database, and GDCC_Database from their official repositories. GDCC sources are converted into local Compiler, ACS_Front, and C_Front JSON tables. Each database updates independently; a repository failure does not damage the others."
+                "Обновляет UZDoom ACC, отдельную базу Q-Zandronum и GDCC_Database из выбранного источника. Если локальные ZIP-архивы ранее были выбраны через CLI или кнопку «Обновить библиотеки из папки», повторно используются именно они — без интернет-запросов. Иначе используются официальные репозитории.",
+                "Updates UZDoom ACC, the isolated Q-Zandronum database, and GDCC_Database from the selected source. If local ZIP archives were previously selected through the CLI or with 'Update libraries from folder', those same archives are reused without network requests. Otherwise, the official repositories are used."
+            )),
+            ToolTip(self.buttons["update_libraries_folder"], lambda: self.tr(
+                "Открывает выбор папки, в которой должны находиться все четыре ZIP-архива: acc-master.zip, zandronum-master.zip, Q-Zandronum-master.zip и GDCC-master.zip. Обновляет UZDoom ACC/Zandronum, отдельную базу Q-Zandronum и GDCC только из этих архивов, без обращения к интернету. Выбранные архивы сохраняются как источник для последующих обновлений.",
+                "Selects a folder containing all four ZIP archives: acc-master.zip, zandronum-master.zip, Q-Zandronum-master.zip, and GDCC-master.zip. Updates UZDoom ACC/Zandronum, the separate Q-Zandronum database, and GDCC using only these archives, without network access. The selected archives are saved as the source for future updates."
             )),
             ToolTip(self.buttons["profile_standard"], lambda: self.tr(
                 "Общий профиль UZDoom / стандартный Zandronum. Использует ACC_Database/UZDoom.",
                 "Shared UZDoom / standard Zandronum profile. Uses ACC_Database/UZDoom."
             )),
             ToolTip(self.buttons["profile_qz"], lambda: self.tr(
-                "Изолированный профиль Q-Zandronum. Загружает только определения из ACC_Database/Q_Zandr_Database; для первой установки нажми «Обновить библиотеки из репозиториев».",
-                "Isolated Q-Zandronum profile. Loads only definitions from ACC_Database/Q_Zandr_Database; press 'Update libraries from repositories' for the initial download."
+                "Изолированный профиль Q-Zandronum. Загружает только определения из ACC_Database/Q_Zandr_Database; для первой установки нажми «Обновить библиотеки из выбранных источников».",
+                "Isolated Q-Zandronum profile. Loads only definitions from ACC_Database/Q_Zandr_Database; press 'Update libraries from selected sources' for the initial download."
             )),
             ToolTip(self.language_label, lambda: self.tr(
                 "Выбор языка интерфейса и комментариев/предупреждений в выводимом ACS.",
@@ -84146,6 +84599,10 @@ class DecompilerApp(tk.Tk):
             ToolTip(self.buttons["export_symbols"], lambda: self.tr(
                 "Сохраняет найденные имена переменных и скриптов, уверенность и основания догадок в JSON. Файл можно отредактировать и затем загрузить обратно.",
                 "Exports inferred variable and script names, confidence scores, and evidence to JSON. You can edit the file and load it back later."
+            )),
+            ToolTip(self.buttons["open_cli"], lambda: self.tr(
+                "Открывает отдельное окно командной строки в папке приложения и выводит справку CLI. Графический интерфейс остаётся открытым.",
+                "Opens a separate terminal in the application folder and displays the CLI help. The graphical interface remains open."
             )),
             ToolTip(self.buttons["multi_load"], lambda: self.tr(
                 "Загружает несколько .o в отдельную многобъектную сессию. Каждый объект обрабатывается независимо; обычный режим одного файла сохраняется.",
@@ -84195,8 +84652,8 @@ class DecompilerApp(tk.Tk):
             )
         elif self.acc_database.source_label.startswith("bundled compatibility"):
             self.set_status(
-                "ACC DB: встроенная база; нажми «Обновить библиотеки из репозиториев» для получения актуальной",
-                "ACC DB: bundled compatibility database; select 'Update libraries from repositories' to get the latest version"
+                "ACC DB: встроенная база; нажми «Обновить библиотеки из выбранных источников» для получения актуальной",
+                "ACC DB: bundled compatibility database; select 'Update libraries from selected sources' to get the latest version"
             )
         else:
             source_label_en = localize_acc_source_label(self.acc_database.source_label, "en")
@@ -84338,7 +84795,11 @@ class DecompilerApp(tk.Tk):
         )
         self.acc_update_button.configure(
             text=self.tr("Обновление библиотек...", "Updating libraries...") if self._acc_update_in_progress
-            else self.tr("Обновить библиотеки из репозиториев", "Update libraries from repositories")
+            else self.tr("Обновить библиотеки из выбранных источников", "Update libraries from selected sources")
+        )
+        self.acc_folder_update_button.configure(
+            text=self.tr("Обновление...", "Updating...") if self._acc_update_in_progress
+            else self.tr("Обновить библиотеки из папки", "Update libraries from folder")
         )
         self.language_label.configure(text=self.tr("Язык", "Language"))
         self.language_combo.configure(values=("Russian", "English") if self.language == "en" else ("Русский", "English"))
@@ -84601,13 +85062,14 @@ class DecompilerApp(tk.Tk):
     def _set_file_load_controls(self, enabled: bool) -> None:
         """Enable or disable only the controls affected by an active single-file load operation."""
         state = tk.NORMAL if enabled else tk.DISABLED
-        for key in ("open", "update_libraries", "profile_standard", "profile_qz", "load_symbols", "export_symbols", "save_acs", "save_all", "multi_load"):
+        for key in ("open", "update_libraries", "update_libraries_folder", "profile_standard", "profile_qz", "load_symbols", "export_symbols", "save_acs", "save_all", "multi_load"):
             button = self.buttons.get(key)
             if button is not None:
                 button.configure(state=state)
         self.language_combo.configure(state="readonly" if enabled else tk.DISABLED)
         if enabled and self._acc_update_in_progress:
             self.acc_update_button.configure(state=tk.DISABLED)
+            self.acc_folder_update_button.configure(state=tk.DISABLED)
         if enabled:
             self._refresh_multi_object_controls()
 
@@ -84995,7 +85457,8 @@ class DecompilerApp(tk.Tk):
 
     @staticmethod
     def _multi_object_correlation_worker(
-        objects, database, symbol_map, language, result_queue, baseline_outputs=None
+        objects, database, symbol_map, language, result_queue, baseline_outputs=None,
+        progress_callback=None,
     ) -> None:
         """Build cross-object correlation results without touching Tk widgets.
         This worker indexes functions, symbols, and call sites; evaluates
@@ -85035,6 +85498,11 @@ class DecompilerApp(tk.Tk):
                 except Exception:
                     if needs_baseline:
                         baseline_outputs[key] = {}
+                if progress_callback is not None and (
+                    (object_position + 1) % 5 == 0
+                    or object_position + 1 == len(current_objects)
+                ):
+                    progress_callback("baseline", object_position + 1, len(current_objects), 0)
             merged_index = build_multi_object_merged_index(current_objects)
             candidates, rejected = correlate_multi_object_indexes(current_objects, merged_index)
             rendered: Dict[str, Dict[str, object]] = {}
@@ -85091,13 +85559,20 @@ class DecompilerApp(tk.Tk):
 
             # Each render/re-index round can expose another layer of user
             # wrappers whose contracts depend on a provider in another object.
-            # Local call chains converge inside one object; across objects the
-            # worst-case propagation depth is bounded by the number of loaded
-            # object files. Stop early whenever the semantic fingerprint stabilizes.
-            max_rounds = max(3, len(current_objects) + 1)
+            # Bound the iteration by the largest component connected through
+            # confirmed LOAD/FUNC or imported/exported map-symbol edges. A set
+            # of unrelated files must not inherit a 40+ pass limit merely
+            # because it contains many objects. Stop earlier when stable.
+            max_rounds = multi_object_correlation_round_limit(
+                current_objects, merged_index
+            )
+            if progress_callback is not None:
+                progress_callback("rounds", max_rounds, max_rounds, 0)
             changed_after_last_round = False
             for round_index in range(max_rounds):
                 rounds = round_index + 1
+                if progress_callback is not None:
+                    progress_callback("round_start", 0, len(current_objects), rounds)
                 merged_index = build_multi_object_merged_index(current_objects)
                 overlays = build_multi_object_semantic_overlays(
                     current_objects, candidates, merged_index
@@ -85133,6 +85608,10 @@ class DecompilerApp(tk.Tk):
                     except Exception as exc:
                         errors[path] = f"{type(exc).__name__}: {exc}"
                         next_objects.append(item)
+                    if progress_callback is not None and (
+                        len(next_objects) % 5 == 0 or len(next_objects) == len(current_objects)
+                    ):
+                        progress_callback("round_objects", len(next_objects), len(current_objects), rounds)
 
                 # Keep the latest successful rendering for each file; a parse
                 # failure in one object must not discard successful updates in
@@ -85150,6 +85629,18 @@ class DecompilerApp(tk.Tk):
                 if not changed_after_last_round:
                     # The newly indexed signatures match the ones used for
                     # this render, so the current workspace outputs are stable.
+                    break
+                if not (
+                    merged_index.resolved_module_links
+                    or merged_index.resolved_function_links
+                    or any(merged_index.resolved_map_variable_links_by_object.values())
+                    or any(merged_index.resolved_map_array_links_by_object.values())
+                ):
+                    # No confirmed edge crosses object boundaries. The pass
+                    # above already applied each file's own signatures; another
+                    # round can only repeat local inference and cannot transfer
+                    # new cross-object evidence.
+                    changed_after_last_round = False
                     break
 
             if changed_after_last_round:
@@ -85188,56 +85679,11 @@ class DecompilerApp(tk.Tk):
                 current_objects = final_indexes
                 merged_index = build_multi_object_merged_index(current_objects)
 
-            # The final merged index reflects the exact post-correlation object
-            # snapshots. Rebuild only the lightweight variable-ID graph from
-            # those existing records; this does not re-read or re-decompile P-code.
-            final_identity_layer = build_multi_object_variable_identity_layer(
-                current_objects, merged_index
+            # Build the same final identity graph used by CLI even when no
+            # external function/map imports were resolved.
+            attach_multi_object_variable_identity_layer(
+                current_objects, merged_index, overlays
             )
-            merged_index.variable_identity_layer = final_identity_layer
-            for item in current_objects:
-                object_path = str(Path(item.path).resolve())
-                overlay = overlays.setdefault(object_path, {})
-                overlay["variable_name_overrides_by_region"] = {
-                    int(region_offset): {int(slot): dict(payload) for slot, payload in slots.items()}
-                    for region_offset, slots in final_identity_layer.overrides_by_object_region.get(object_path, {}).items()
-                }
-                overlay["variable_identity_total"] = len(item.variable_identities)
-                overlay["linked_variable_identity_count"] = sum(
-                    1 for identity_id in item.variable_identities
-                    if any(identity_id in (link.source_id, link.target_id) for link in final_identity_layer.links)
-                )
-                overlay["resolved_variable_identity_count"] = sum(
-                    1 for identity_id in item.variable_identities
-                    if identity_id in final_identity_layer.resolved_names_by_id
-                )
-                overlay["variable_identity_link_count"] = sum(
-                    1 for link in final_identity_layer.links
-                    if final_identity_layer.variables_by_id[link.source_id].object_path == object_path
-                    or final_identity_layer.variables_by_id[link.target_id].object_path == object_path
-                )
-                overlay["variable_identity_conflict_count"] = final_identity_layer.conflicting_component_count
-                overlay["variable_identity_workspace_total"] = len(final_identity_layer.variables_by_id)
-                overlay["variable_identity_evidence_count"] = sum(
-                    len(final_identity_layer.evidence_by_id.get(identity_id, ()))
-                    for identity_id in item.variable_identities
-                )
-                overlay["cross_object_variable_evidence_count"] = sum(
-                    1 for identity_id in item.variable_identities
-                    for evidence_item in final_identity_layer.evidence_by_id.get(identity_id, ())
-                    if evidence_item.source == "cross_object_variable_evidence"
-                )
-                overlay["variable_identity_links_total"] = len(final_identity_layer.links)
-                overlay["variable_identity_resolved_total"] = len(final_identity_layer.resolved_names_by_id)
-                overlay["variable_identity_evidence_total"] = sum(
-                    len(items) for items in final_identity_layer.evidence_by_id.values()
-                )
-                overlay["cross_object_variable_evidence_total"] = sum(
-                    1 for items in final_identity_layer.evidence_by_id.values()
-                    for evidence_item in items
-                    if evidence_item.source == "cross_object_variable_evidence"
-                )
-                overlay["variable_identity_conflicts_total"] = final_identity_layer.conflicting_component_count
 
             result_queue.put((
                 "done", candidates, rejected, overlays, rendered, errors,
@@ -87480,8 +87926,8 @@ class DecompilerApp(tk.Tk):
                 messagebox.showinfo(
                     self.tr("База Q-Zandronum ещё не загружена", "Q-Zandronum database is not installed"),
                     self.tr(
-                        "Сначала нажми «Обновить библиотеки из репозиториев». Файлы Q-Zandronum будут сохранены отдельно в ACC_Database\\Q_Zandr_Database.",
-                        "First click 'Update libraries from repositories'. Q-Zandronum files will be stored separately in ACC_Database/Q_Zandr_Database."
+                        "Сначала нажми «Обновить библиотеки из выбранных источников». Файлы Q-Zandronum будут сохранены отдельно в ACC_Database\\Q_Zandr_Database.",
+                        "First click 'Update libraries from selected sources'. Q-Zandronum files will be stored separately in ACC_Database/Q_Zandr_Database."
                     ),
                 )
                 return
@@ -87498,12 +87944,150 @@ class DecompilerApp(tk.Tk):
             f"Active profile: {self._profile_display_name(profile_id)} | {short_commit_en}",
         )
 
+    def open_cli_terminal(self) -> None:
+        """Open an interactive CLI terminal in the application directory without closing the GUI."""
+        application_directory = Path(__file__).resolve().parent
+        script_path = Path(__file__).resolve()
+        python_executable = sys.executable
+
+        try:
+            if os.name == "nt":
+                # The working directory is set by Popen, so the shell command
+                # needs no embedded paths or fragile CMD quote escaping. The
+                # /K switch keeps the prompt open after argparse prints help.
+                subprocess.Popen(
+                    [
+                        os.environ.get("COMSPEC", "cmd.exe"),
+                        "/K",
+                        f"py {script_path.name} --help",
+                    ],
+                    cwd=str(application_directory),
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
+            elif sys.platform == "darwin":
+                shell_command = (
+                    f"cd {shlex.quote(str(application_directory))}"
+                    f" && {shlex.quote(python_executable)} {shlex.quote(str(script_path))} --help"
+                    " ; printf '\\nCLI is ready. Enter commands in this terminal.\\n'"
+                    " ; exec ${SHELL:-/bin/zsh} -i"
+                )
+                apple_script_command = shell_command.replace("\\", "\\\\").replace('"', '\\"')
+                apple_script = (
+                    'tell application "Terminal" to do script "'
+                    + apple_script_command
+                    + '"'
+                )
+                subprocess.Popen(
+                    ["osascript", "-e", apple_script],
+                    cwd=str(application_directory),
+                )
+            else:
+                shell_command = (
+                    f"cd {shlex.quote(str(application_directory))}"
+                    f" && {shlex.quote(python_executable)} {shlex.quote(str(script_path))} --help"
+                    " ; printf '\\nCLI is ready. Enter commands in this terminal.\\n'"
+                    " ; exec ${SHELL:-/bin/sh} -i"
+                )
+                terminal_candidates = (
+                    ("x-terminal-emulator", "debian"),
+                    ("gnome-terminal", "gnome"),
+                    ("konsole", "konsole"),
+                    ("xfce4-terminal", "xfce"),
+                    ("mate-terminal", "mate"),
+                    ("xterm", "xterm"),
+                    ("lxterminal", "lxterminal"),
+                )
+                terminal = next(
+                    ((shutil.which(name), kind) for name, kind in terminal_candidates if shutil.which(name)),
+                    None,
+                )
+                if terminal is None:
+                    raise FileNotFoundError(
+                        "No supported terminal emulator was found (x-terminal-emulator, "
+                        "gnome-terminal, konsole, xfce4-terminal, mate-terminal, xterm, or lxterminal)."
+                    )
+                terminal_executable, terminal_kind = terminal
+                if terminal_kind == "gnome":
+                    command = [terminal_executable, "--", "sh", "-lc", shell_command]
+                elif terminal_kind == "konsole":
+                    command = [terminal_executable, "--workdir", str(application_directory), "-e", "sh", "-lc", shell_command]
+                elif terminal_kind == "xfce":
+                    command = [terminal_executable, "--working-directory", str(application_directory), "--command", f"sh -lc {shlex.quote(shell_command)}"]
+                elif terminal_kind == "mate":
+                    command = [terminal_executable, "--", "sh", "-lc", shell_command]
+                elif terminal_kind == "lxterminal":
+                    command = [terminal_executable, "--working-directory", str(application_directory), "-e", f"sh -lc {shlex.quote(shell_command)}"]
+                else:
+                    command = [terminal_executable, "-e", "sh", "-lc", shell_command]
+                subprocess.Popen(command, cwd=str(application_directory), start_new_session=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            messagebox.showerror(
+                self.tr("Не удалось открыть CLI", "Could not open CLI"),
+                self.tr(
+                    "Не удалось запустить терминал. Откройте командную строку вручную в папке приложения.",
+                    "The terminal could not be started. Open a terminal manually in the application folder."
+                ) + f"\n\n{type(exc).__name__}: {exc}",
+                parent=self,
+            )
+            return
+
+        self.set_status(
+            "Открыто отдельное окно CLI. Графический интерфейс остаётся доступным.",
+            "A separate CLI terminal has been opened. The graphical interface remains available.",
+        )
+
     def update_libraries_from_repositories(self) -> None:
-        """Update the installed compiler/runtime databases from configured repositories.
-        The update path downloads and validates database inputs, then replaces
-        the active database only after the update result is accepted. It does
-        not compile ACS projects and does not search adjacent project source
-        files for symbol recovery."""
+        """Update installed compiler/runtime databases from the currently selected source."""
+        self._start_library_database_update()
+
+    def update_libraries_from_folder(self) -> None:
+        """Select a folder with all required compiler ZIP archives and update offline."""
+        if self._acc_update_in_progress:
+            return
+        if self._multi_object_load_active or self._multi_object_correlation_active or self._file_load_active:
+            return
+        selected_directory = filedialog.askdirectory(
+            parent=self,
+            title=self.tr(
+                "Выберите папку с ZIP-архивами исходников компиляторов",
+                "Select the folder containing compiler source ZIP archives",
+            ),
+            mustexist=True,
+        )
+        if not selected_directory:
+            return
+
+        source_directory = Path(selected_directory).expanduser().resolve()
+        archive_paths = {
+            key: (source_directory / archive_name).resolve()
+            for key, archive_name in LOCAL_COMPILER_SOURCE_ARCHIVES.items()
+        }
+        missing_archives = [
+            LOCAL_COMPILER_SOURCE_ARCHIVES[key]
+            for key, archive_path in archive_paths.items()
+            if not archive_path.is_file()
+        ]
+        if missing_archives:
+            messagebox.showerror(
+                self.tr("Не найдены архивы исходников", "Source archives not found"),
+                self.tr(
+                    "В выбранной папке должны находиться все четыре архива:\n\n",
+                    "The selected folder must contain all four archives:\n\n",
+                ) + "\n".join(LOCAL_COMPILER_SOURCE_ARCHIVES.values())
+                + self.tr(
+                    "\n\nВыбранная папка: ",
+                    "\n\nSelected folder: ",
+                ) + str(source_directory),
+                parent=self,
+            )
+            return
+
+        self._start_library_database_update(local_archive_paths=archive_paths)
+
+    def _start_library_database_update(
+        self, *, local_archive_paths: Optional[Dict[str, Path]] = None,
+    ) -> None:
+        """Start the shared updater with an optional one-time local ZIP selection."""
         if self._acc_update_in_progress:
             return
         if self._multi_object_load_active or self._multi_object_correlation_active or self._file_load_active:
@@ -87511,28 +88095,102 @@ class DecompilerApp(tk.Tk):
         self._acc_update_in_progress = True
         self.apply_language()
         self._refresh_multi_object_controls()
-        self.acc_update_button.configure(state=tk.DISABLED, text=self.tr("Проверка библиотек...", "Checking libraries..."))
+        self.acc_update_button.configure(
+            state=tk.DISABLED,
+            text=self.tr("Проверка библиотек...", "Checking libraries..."),
+        )
+        self.acc_folder_update_button.configure(
+            state=tk.DISABLED,
+            text=self.tr("Обновление...", "Updating..."),
+        )
         self.profile_standard_button.configure(state=tk.DISABLED)
         self.profile_qz_button.configure(state=tk.DISABLED)
-        self.set_status(
-            "Проверяю актуальность ACC-библиотек и GDCC...",
-            "Checking ACC libraries and GDCC for updates...",
-        )
-        threading.Thread(target=self._update_acc_database_worker, daemon=True).start()
+        if local_archive_paths is not None:
+            self.set_status(
+                "Обновляю библиотеки из выбранной папки с локальными ZIP-архивами...",
+                "Updating libraries from the selected folder of local ZIP archives...",
+            )
+        else:
+            self.set_status(
+                "Проверяю актуальность ACC-библиотек и GDCC...",
+                "Checking ACC libraries and GDCC for updates...",
+            )
+        threading.Thread(
+            target=self._update_acc_database_worker,
+            args=(local_archive_paths,),
+            daemon=True,
+        ).start()
         self.after(120, self._poll_acc_update_queue)
 
-    def _update_acc_database_worker(self) -> None:
-        """Perform repository/database update work outside the Tk event loop.
-        The worker fetches and parses database data and returns a result through
-        ``_acc_update_queue``. The GUI thread handles progress, errors, and
-        activation of the refreshed profile."""
-        results = update_acc_profiles_from_repositories()
+    def _update_acc_database_worker(
+        self, selected_local_archive_paths: Optional[Dict[str, Path]] = None,
+    ) -> None:
+        """Update from an explicit or persisted source selection, keeping local mode offline."""
+        local_archive_paths = (
+            {key: Path(value).expanduser().resolve() for key, value in selected_local_archive_paths.items()}
+            if selected_local_archive_paths is not None
+            else None
+        )
+        local_roots = None
+        snapshots: Dict[str, Dict[str, object]] = {}
         try:
-            gdcc_status, gdcc_message = update_gdcc_database_from_repository()
-            results["gdcc"] = (gdcc_status, gdcc_message, None)
+            if local_archive_paths is None:
+                local_archive_paths = _load_saved_local_database_source_archives()
+            http_getter = None
+            if local_archive_paths is not None:
+                local_roots = _prepare_local_source_archives(local_archive_paths)
+                http_getter, snapshots = _build_local_source_http_getter(local_roots)
+                _save_local_database_source_selection(local_archive_paths, snapshots)
+                results = update_acc_profiles_from_repositories(http_getter=http_getter)
+                for profile_id, cache_dir in (
+                    ("standard", acc_cache_directory()),
+                    ("qz", qz_acc_cache_directory()),
+                ):
+                    status, database, message, error = results.get(
+                        profile_id, (None, None, "", "No result")
+                    )
+                    if error or database is None:
+                        continue
+                    _stamp_local_acc_database(
+                        cache_dir, database, profile=profile_id,
+                        archive_paths=local_archive_paths, snapshots=snapshots,
+                    )
+                    results[profile_id] = (
+                        status, database,
+                        message + "\n\nИсточник обновления: сохранённые локальные ZIP-архивы; интернет не использовался.",
+                        None,
+                    )
+                try:
+                    gdcc_status, gdcc_message = update_gdcc_database_from_repository(
+                        http_getter=http_getter
+                    )
+                    _stamp_local_gdcc_database(local_archive_paths, snapshots)
+                    gdcc_message += (
+                        f"\n\nИсточник обновления: локальный архив {local_archive_paths['gdcc']}; "
+                        "интернет не использовался."
+                    )
+                    results["gdcc"] = (gdcc_status, gdcc_message, None)
+                except Exception as exc:
+                    results["gdcc"] = (None, "", f"{type(exc).__name__}: {exc}")
+            else:
+                results = update_acc_profiles_from_repositories()
+                try:
+                    gdcc_status, gdcc_message = update_gdcc_database_from_repository()
+                    results["gdcc"] = (gdcc_status, gdcc_message, None)
+                except Exception as exc:
+                    results["gdcc"] = (None, "", f"{type(exc).__name__}: {exc}")
+            self._acc_update_queue.put((results, None))
         except Exception as exc:
-            results["gdcc"] = (None, "", f"{type(exc).__name__}: {exc}")
-        self._acc_update_queue.put((results, None))
+            error = f"{type(exc).__name__}: {exc}"
+            results = {
+                "standard": (None, None, "", error),
+                "qz": (None, None, "", error),
+                "gdcc": (None, "", error),
+            }
+            self._acc_update_queue.put((results, None))
+        finally:
+            if local_roots is not None:
+                _cleanup_cli_local_source_archives()
 
     def _poll_acc_update_queue(self) -> None:
         """Receive database-updater worker results and apply status/error handling on the Tk thread."""
@@ -87573,7 +88231,14 @@ class DecompilerApp(tk.Tk):
     def _finish_acc_database_update(self, results, fatal_error: Optional[str]) -> None:
         """Validate and activate the completed database update, then refresh affected object reports."""
         self._acc_update_in_progress = False
-        self.acc_update_button.configure(state=tk.NORMAL, text=self.tr("Обновить библиотеки из репозиториев", "Update libraries from repositories"))
+        self.acc_update_button.configure(
+            state=tk.NORMAL,
+            text=self.tr("Обновить библиотеки из выбранных источников", "Update libraries from selected sources"),
+        )
+        self.acc_folder_update_button.configure(
+            state=tk.NORMAL,
+            text=self.tr("Обновить библиотеки из папки", "Update libraries from folder"),
+        )
         self.profile_standard_button.configure(state=tk.NORMAL)
         self.profile_qz_button.configure(state=tk.NORMAL)
         self._refresh_multi_object_controls()
@@ -87598,10 +88263,15 @@ class DecompilerApp(tk.Tk):
                 continue
             if database is not None:
                 database.profile_id = profile_id
+                is_local_source = str(database.source_repository or "").startswith("local:")
                 if english:
-                    state_label = "updated" if status == "updated" else "already up to date"
+                    state_label = "updated from local ZIP sources" if is_local_source and status == "updated" else (
+                        "matches selected local ZIP sources" if is_local_source else
+                        ("updated" if status == "updated" else "already up to date")
+                    )
                     summary_parts.append(
                         f"{title}: {state_label}\n"
+                        f"Source: {'local ZIP archives' if is_local_source else 'official repository'}\n"
                         f"Repository: {database.source_repository or 'unknown'}\n"
                         f"Commit: {database.source_commit[:12] or 'not recorded'}\n"
                         f"Commit date: {database.source_commit_date or 'not specified'}\n"
@@ -87613,9 +88283,14 @@ class DecompilerApp(tk.Tk):
                         f"Numeric constants: {len(database.constants)}"
                     )
                 else:
-                    state_label = "обновлена" if status == "updated" else "актуальна"
+                    state_label = (
+                        "собрана из локальных ZIP-архивов" if is_local_source and status == "updated" else
+                        ("соответствует выбранным локальным ZIP-архивам" if is_local_source else
+                         ("обновлена" if status == "updated" else "актуальна"))
+                    )
                     summary_parts.append(
                         f"{title}: {state_label}\n"
+                        f"Источник: {'локальные ZIP-архивы' if is_local_source else 'официальный репозиторий'}\n"
                         f"Репозиторий: {database.source_repository or 'неизвестен'}\n"
                         f"Commit: {database.source_commit[:12] or 'не сохранён'}\n"
                         f"Дата commit: {database.source_commit_date or 'не указана'}\n"
@@ -87655,11 +88330,25 @@ class DecompilerApp(tk.Tk):
             else:
                 summary_parts.append(f"GDCC: ОШИБКА\n{gdcc_error}")
         elif gdcc_message:
+            gdcc_manifest = {}
+            try:
+                gdcc_manifest = json.loads(
+                    (gdcc_database_directory() / "manifest.json").read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, TypeError):
+                pass
+            gdcc_is_local = str(gdcc_manifest.get("source_mode", "")).casefold() == "local"
             if english:
-                gdcc_label = "updated from GitHub" if gdcc_status == "updated" else "already matches the GitHub commit"
+                if gdcc_is_local:
+                    gdcc_label = "updated from local ZIP sources" if gdcc_status == "updated" else "already matches the selected local ZIP sources"
+                else:
+                    gdcc_label = "updated from GitHub" if gdcc_status == "updated" else "already matches the GitHub commit"
                 summary_parts.append(f"GDCC: {gdcc_label}\n{localize_gdcc_update_message(gdcc_message, self.language)}")
             else:
-                gdcc_label = "обновлена из GitHub" if gdcc_status == "updated" else "актуальна по GitHub commit"
+                if gdcc_is_local:
+                    gdcc_label = "собрана из локальных ZIP-архивов" if gdcc_status == "updated" else "соответствует выбранным локальным ZIP-архивам"
+                else:
+                    gdcc_label = "обновлена из GitHub" if gdcc_status == "updated" else "актуальна по GitHub commit"
                 summary_parts.append(f"GDCC: {gdcc_label}\n{gdcc_message}")
         detail = "\n\n".join(summary_parts)
         if errors:
@@ -90075,9 +90764,37 @@ def run_self_tests() -> None:
 
     # ACS color escapes such as \c are valid engine text even though Python
     # would normally warn about them while parsing a quoted string literal.
+    # Python versions format this diagnostic differently: older versions start
+    # with "invalid escape sequence", while newer versions start with the
+    # quoted escape and place that phrase later in the message. Keep both forms
+    # covered so the targeted filter cannot regress to a prefix-only match.
+    invalid_escape_messages = (
+        "invalid escape sequence '\\c'",
+        '"\\c" is an invalid escape sequence. Such sequences will not work in the future.',
+    )
+    for warning_message in invalid_escape_messages:
+        with warnings.catch_warnings(record=True) as filtered_warnings:
+            warnings.simplefilter("always", SyntaxWarning)
+            warnings.filterwarnings(
+                "ignore",
+                message=r".*invalid escape sequence.*",
+                category=SyntaxWarning,
+            )
+            warnings.warn_explicit(
+                warning_message,
+                SyntaxWarning,
+                filename="<unknown>",
+                lineno=1,
+            )
+        assert not [
+            item for item in filtered_warnings
+            if issubclass(item.category, SyntaxWarning)
+        ]
+
     with warnings.catch_warnings(record=True) as parse_warnings:
         warnings.simplefilter("always", SyntaxWarning)
         _parse_acs_expression(r'"\c[red]warning"')
+        _acs_literal_eval(r'"\c[red]warning"')
     assert not [item for item in parse_warnings if issubclass(item.category, SyntaxWarning)]
 
     # CVar-derived identifiers must be generic and preserve source tokens;
@@ -90537,31 +91254,43 @@ case ASCF_GetSkinProperty: {
         assert load_cached_acc_database(cache_root).source_commit == zandronum_refreshed_db.source_commit
         assert load_cached_acc_database(cache_root).zandronum_source_commit == zandronum_refreshed_db.zandronum_source_commit
 
-    # Q-Zandronum updater stores only its own wikifiles in the dedicated
-    # subfolder and never populates or reads the standard UZDoom cache.
+    # Q-Zandronum keeps its own definitions, but reuses the hash-verified
+    # symbol.c snapshot from the separate standard UZDoom ACC cache.
     with tempfile.TemporaryDirectory(prefix="qz_update_cache_") as temp_dir:
-        standard_root = Path(temp_dir) / "ACC_Database"
-        qz_root = standard_root / "Q_Zandr_Database"
-        stale_qz_sources = qz_root / "sources"
-        stale_qz_sources.mkdir(parents=True)
-        (stale_qz_sources / "symbol.c").write_text(
-            'internFuncDef_t InternalFunctions[] = {\n'
-            ' { "delay", PCD_DELAYDIRECT, PCD_DELAY, 1, 0, 0, NO, YES },\n'
-            ' { NULL, PCD_NOP, PCD_NOP, 0, 0, 0, NO, NO }\n};\n',
-            encoding="utf-8",
-        )
-        qz_repo = QZ_REMOTE_REPOSITORY
-        qz_symbol_repo = QZ_SYMBOL_REPOSITORY
-        qz_symbol_commit = "0123456789abcdef0123456789abcdef01234567"
-        qz_symbol_commit_payload = json.dumps({
-            "sha": qz_symbol_commit,
-            "commit": {"committer": {"date": "2026-12-08T00:00:00Z"}},
-        }).encode("utf-8")
-        qz_symbol_source = (
+        acc_base = Path(temp_dir) / "ACC_Database"
+        standard_root = acc_base / "UZDoom"
+        qz_root = acc_base / "Q_Zandr_Database"
+        shared_symbol_commit = "0123456789abcdef0123456789abcdef01234567"
+        shared_symbol_source = (
             b'internFuncDef_t InternalFunctions[] = {\n'
             b' { "delay", PCD_DELAYDIRECT, PCD_DELAY, 1, 0, 0, NO, YES },\n'
             b' { NULL, PCD_NOP, PCD_NOP, 0, 0, 0, NO, NO }\n};\n'
         )
+        shared_source_dir = standard_root / "sources"
+        shared_source_dir.mkdir(parents=True)
+        (shared_source_dir / QZ_SYMBOL_FILE).write_bytes(shared_symbol_source)
+        shared_manifest = {
+            "schema": ACC_CACHE_SCHEMA,
+            "profile": "standard",
+            "repository": ACC_REMOTE_REPOSITORIES[0]["id"],
+            "commit": shared_symbol_commit,
+            "commit_date": "2026-12-08T00:00:00Z",
+            "files": {QZ_SYMBOL_FILE: hashlib.sha256(shared_symbol_source).hexdigest()},
+        }
+        (standard_root / "manifest.json").write_text(
+            json.dumps(shared_manifest), encoding="utf-8"
+        )
+
+        stale_qz_sources = qz_root / "sources"
+        stale_qz_sources.mkdir(parents=True)
+        (stale_qz_sources / "symbol.c").write_text(
+            'internFuncDef_t InternalFunctions[] = {\n'
+            ' { "old", PCD_NOP, PCD_NOP, 0, 0, 0, NO, NO },\n'
+            ' { NULL, PCD_NOP, PCD_NOP, 0, 0, 0, NO, NO }\n};\n',
+            encoding="utf-8",
+        )
+        qz_repo = QZ_REMOTE_REPOSITORY
+        qz_symbol_commit = shared_symbol_commit
         qz_commit = "fedcba9876543210fedcba9876543210fedcba98"
         qz_commit_payload = json.dumps({
             "sha": qz_commit,
@@ -90583,17 +91312,15 @@ case ASCF_GetSkinProperty: {
             qz_calls.append(url)
             if url == qz_repo["api_url"]:
                 return qz_commit_payload
-            if url == qz_symbol_repo["api_url"]:
-                return qz_symbol_commit_payload
-            if url.endswith("/symbol.c"):
-                return qz_symbol_source
             for remote_path, content in qz_files.items():
                 if url.endswith("/" + remote_path):
                     return content
             raise OSError("fake QZ 404")
 
         qz_status, qz_db, _ = update_qz_acc_database_from_repository(
-            cache_dir=qz_root, http_getter=fake_qz_getter
+            cache_dir=qz_root,
+            shared_acc_cache_dir=standard_root,
+            http_getter=fake_qz_getter,
         )
         assert qz_status == "updated"
         assert qz_db.profile_id == "qz"
@@ -90613,11 +91340,12 @@ case ASCF_GetSkinProperty: {
         assert qz_db.native_functions["UNMORPHACTOR"].optional_mask == 2
         assert qz_db.native_functions["DELAY"].name == "delay"
         assert qz_db.native_source_path.endswith("symbol.c")
-        assert (qz_root / "sources" / "symbol.c").read_bytes() == qz_symbol_source
+        assert (qz_root / "sources" / "symbol.c").read_bytes() == shared_symbol_source
         qz_manifest = _load_acc_manifest(qz_root)
         assert qz_manifest.get("profile") == "qz"
-        assert qz_manifest.get("symbol_repository") == qz_symbol_repo["id"]
+        assert qz_manifest.get("symbol_repository") == ACC_REMOTE_REPOSITORIES[0]["id"]
         assert qz_manifest.get("symbol_commit") == qz_symbol_commit
+        assert all("ZDoom/acc" not in url for url in qz_calls)
         assert _cached_acc_sources_are_valid(qz_root, qz_manifest)
         persisted_qz = load_cached_acc_database(qz_root)
         assert persisted_qz is not None and persisted_qz.profile_id == "qz"
@@ -90625,10 +91353,12 @@ case ASCF_GetSkinProperty: {
         assert load_cached_acc_database(standard_root) is None
         first_qz_count = len(qz_calls)
         qz_status_current, _, _ = update_qz_acc_database_from_repository(
-            cache_dir=qz_root, http_getter=fake_qz_getter
+            cache_dir=qz_root,
+            shared_acc_cache_dir=standard_root,
+            http_getter=fake_qz_getter,
         )
         assert qz_status_current == "current"
-        assert len(qz_calls) == first_qz_count + 2  # QZ and ACC symbol.c commit checks only
+        assert len(qz_calls) == first_qz_count + 1  # Only the QZ commit check; shared ACC source is local.
 
     # Manual QZ imports have no repository manifest. A later parser-revision
     # rebuild must recover profile_id from ACC_Database.json rather than
@@ -90927,6 +91657,24 @@ case ASCF_GetSkinProperty: {
         # Sound channel values combine a low channel enum with high modifier bits.
         assert acc_db.format_context_argument("PlaySound", 2, "3") == "CHAN_ITEM"
         assert acc_db.format_context_argument("PlaySound", 2, "9") == "CHAN_WEAPON | CHAN_LISTENERZ"
+        # The installed ACC snapshot may contain DB_ORDER_DESC while omitting
+        # some stable CHAN_* defines. The documented PlaySound channel contract
+        # still permits the portable names when the selected source has no
+        # conflicting declarations for those values.
+        audio_fallback_db = copy.deepcopy(acc_db)
+        audio_fallback_db.constants = {
+            name: value for name, value in audio_fallback_db.constants.items()
+            if not str(name).upper().startswith("CHAN_")
+        }
+        audio_fallback_db._rebuild_constant_index()
+        assert audio_fallback_db.format_context_argument("PlaySound", 2, "3") == "CHAN_ITEM"
+        assert audio_fallback_db.format_context_argument("PlaySound", 2, "9") == "CHAN_WEAPON | CHAN_LISTENERZ"
+        assert audio_fallback_db.format_context_argument("PlaySound", 2, "65") == "CHAN_WEAPON | CHAN_NOPAUSE"
+
+        conflicting_audio_db = copy.deepcopy(audio_fallback_db)
+        conflicting_audio_db.constants["CHAN_ITEM"] = 7
+        conflicting_audio_db._rebuild_constant_index()
+        assert conflicting_audio_db.format_context_argument("PlaySound", 2, "3") == "3"
         assert acc_db.format_context_argument("PlayActorSound", 2, "4") == "CHAN_BODY"
         assert acc_db.format_context_argument("SoundVolume", 1, "4") == "CHAN_BODY"
         assert acc_db.format_context_argument("StopSound", 1, "65") == "CHAN_WEAPON | CHAN_NOPAUSE"
@@ -98509,43 +99257,1436 @@ def _format_self_test_report(
 
     return "\n".join(lines) + "\n"
 
+def _expand_multi_object_cli_inputs(values: List[str]) -> List[str]:
+    """Expand CLI .o paths and directories into a stable, duplicate-free list.
+
+    Directory expansion is intentionally limited to compiled object files.
+    Adjacent ACS source files are never opened or consulted by this workflow.
+    """
+    expanded: List[str] = []
+    seen: set[str] = set()
+    for raw_value in values:
+        candidate = Path(raw_value).expanduser()
+        if candidate.is_dir():
+            paths = sorted(
+                (item for item in candidate.rglob("*") if item.is_file() and item.suffix.casefold() == ".o"),
+                key=lambda item: (str(item).casefold(), str(item)),
+            )
+        else:
+            paths = [candidate]
+        for path in paths:
+            if path.suffix.casefold() != ".o":
+                raise ValueError(f"Not a compiled ACS .o file or directory: {path}")
+            if not path.is_file():
+                raise FileNotFoundError(f"Object file does not exist: {path}")
+            resolved = str(path.resolve())
+            key = os.path.normcase(resolved)
+            if key not in seen:
+                seen.add(key)
+                expanded.append(resolved)
+    return expanded
+
+
+def run_multi_object_correlation_cli(
+    input_paths: List[str],
+    database: ACCDatabase,
+    language: str,
+    symbol_map: Optional[Dict[str, object]],
+    infer_variable_names: bool,
+    output_directory: str,
+) -> Dict[str, object]:
+    """Run the GUI's exact multi-object indexing/correlation worker from CLI.
+
+    No Tk root or widget is created. The same object-index builder, virtual
+    loader, correlation candidate engine, semantic overlay builder, and
+    iterative second-pass renderer are reused by the GUI workspace.
+    """
+    indexed_objects: List[MultiObjectFileIndex] = []
+    indexing_errors: List[Dict[str, str]] = []
+    for object_path in input_paths:
+        try:
+            raw = Path(object_path).read_bytes()
+            parsed = ACSFile(raw, object_path)
+            parsed.set_acc_database(database)
+            parsed.set_language(language)
+            parsed.infer_variable_names = bool(infer_variable_names)
+            if symbol_map:
+                parsed.set_symbol_map(symbol_map)
+            indexed = build_multi_object_index(
+                object_path, database, language, parsed=parsed
+            )
+            indexed.infer_variable_names = bool(infer_variable_names)
+            indexed_objects.append(indexed)
+        except Exception as exc:
+            indexing_errors.append({
+                "path": str(object_path),
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+    if len(indexed_objects) < 2:
+        details = "\n".join(
+            f"{Path(item['path']).name}: {item['error']}" for item in indexing_errors
+        )
+        raise RuntimeError(
+            "At least two object files must be indexed successfully for correlation."
+            + (f"\n{details}" if details else "")
+        )
+
+    # Use the same merged linker, candidate engine, and semantic overlay
+    # builder as the GUI. A disconnected set has no facts to transfer between
+    # objects, so one overlay render is sufficient; avoid redundant iterative
+    # numeric re-analysis of every independent .o. When confirmed links exist,
+    # delegate to the GUI worker for its complete iterative propagation cycle.
+    merged_index = build_multi_object_merged_index(indexed_objects)
+    candidates, rejected = correlate_multi_object_indexes(indexed_objects, merged_index)
+    overlays = build_multi_object_semantic_overlays(
+        indexed_objects, candidates, merged_index
+    )
+    has_cross_object_links = bool(
+        merged_index.resolved_module_links
+        or merged_index.resolved_function_links
+        or any(merged_index.resolved_map_variable_links_by_object.values())
+        or any(merged_index.resolved_map_array_links_by_object.values())
+    )
+
+    rendered: Dict[str, Dict[str, object]] = {}
+    render_errors: Dict[str, str] = {}
+    rounds = 1
+    final_objects = indexed_objects
+    if not has_cross_object_links:
+        print(
+            "No confirmed cross-object bindings; applying one local semantic overlay pass.",
+            file=sys.stderr, flush=True,
+        )
+        for object_position, item in enumerate(final_objects, 1):
+            path = str(Path(item.path).resolve())
+            try:
+                cached = DecompilerApp._render_multi_object_workspace_file(
+                    path, database, dict(symbol_map or {}), language,
+                    overlays.get(path, {}),
+                    infer_variable_names=bool(item.infer_variable_names),
+                )
+                rendered[os.path.normcase(path)] = cached
+            except Exception as exc:
+                render_errors[path] = f"{type(exc).__name__}: {exc}"
+            print(
+                f"Semantic render: {object_position}/{len(final_objects)} — {Path(item.path).name}",
+                file=sys.stderr, flush=True,
+            )
+        attach_multi_object_variable_identity_layer(final_objects, merged_index, overlays)
+    else:
+        print(
+            "Confirmed cross-object bindings found; running iterative semantic propagation.",
+            file=sys.stderr, flush=True,
+        )
+        result_queue: queue.Queue = queue.Queue()
+
+        def report_progress(stage: str, completed: int, total: int, round_number: int) -> None:
+            if stage == "baseline":
+                print(f"Baseline analysis: {completed}/{total} objects", file=sys.stderr, flush=True)
+            elif stage == "rounds":
+                print(f"Semantic correlation: at most {total} convergence passes", file=sys.stderr, flush=True)
+            elif stage == "round_start":
+                print(f"Correlation pass {round_number}: starting", file=sys.stderr, flush=True)
+            elif stage == "round_objects":
+                print(
+                    f"Correlation pass {round_number}: {completed}/{total} objects re-analyzed",
+                    file=sys.stderr, flush=True,
+                )
+
+        DecompilerApp._multi_object_correlation_worker(
+            indexed_objects, database, dict(symbol_map or {}), language,
+            result_queue, {}, report_progress,
+        )
+        worker_result = result_queue.get()
+        if not worker_result or worker_result[0] != "done":
+            detail = worker_result[1] if worker_result and len(worker_result) > 1 else "Unknown correlation worker error"
+            raise RuntimeError(str(detail))
+        (
+            _status, candidates, rejected, overlays, rendered, render_errors,
+            rounds, final_objects, merged_index,
+        ) = worker_result
+
+    output_root = Path(output_directory).expanduser().resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    used_folder_names: Dict[str, int] = {}
+    object_results: List[Dict[str, object]] = []
+
+    for item in final_objects:
+        object_path = str(Path(item.path).resolve())
+        object_key = os.path.normcase(object_path)
+        stem = _multi_object_safe_component(Path(object_path).stem)
+        used_folder_names[stem.casefold()] = used_folder_names.get(stem.casefold(), 0) + 1
+        occurrence = used_folder_names[stem.casefold()]
+        folder_name = stem if occurrence == 1 else f"{stem}__{occurrence}"
+        object_directory = output_root / folder_name
+        object_directory.mkdir(parents=True, exist_ok=True)
+
+        overlay = overlays.get(object_path, {})
+        cached = rendered.get(object_key, {})
+        outputs = cached.get("outputs", {}) if isinstance(cached, dict) else {}
+        change_summary = cached.get("correlation_change") if isinstance(cached, dict) else None
+        output_files: Dict[str, str] = {}
+        output_specs = (
+            ("pseudo", f"{stem}_Decompiled.acs"),
+            ("disasm", f"{stem}_Disassembly.txt"),
+            ("meta", f"{stem}_Metadata.txt"),
+            ("vars", f"{stem}_Variables.txt"),
+        )
+        for output_key, filename in output_specs:
+            content = outputs.get(output_key)
+            if content is None:
+                continue
+            destination = object_directory / filename
+            destination.write_text(str(content), encoding="utf-8")
+            output_files[output_key] = str(destination)
+
+        pseudo_text = str(outputs.get("pseudo", ""))
+        if pseudo_text:
+            warnings_path = object_directory / f"{stem}_Warnings.txt"
+            warnings_path.write_text(
+                format_multi_object_warnings_report(pseudo_text, language),
+                encoding="utf-8",
+            )
+            output_files["warnings"] = str(warnings_path)
+
+        correlation_report = format_multi_object_correlation_report(
+            item, overlay, candidates, merged_index, language, change_summary
+        )
+        correlation_path = object_directory / f"{stem}_Correlation.txt"
+        correlation_path.write_text(correlation_report, encoding="utf-8")
+        output_files["correlation"] = str(correlation_path)
+
+        render_error = render_errors.get(object_path) or render_errors.get(object_key)
+        object_results.append({
+            "path": object_path,
+            "name": Path(object_path).name,
+            "output_directory": str(object_directory),
+            "functions": len(item.functions),
+            "scripts": int(item.scripts_count),
+            "calls": int(item.call_count),
+            "load_dependencies": list(item.imports),
+            "indexed_warnings": list(item.warnings),
+            "overlay": {
+                "resolved_external_calls": int(overlay.get("external_call_links", 0)),
+                "cross_object_signatures": int(overlay.get("cross_object_signature_count", 0)),
+                "transferred_parameters": int(overlay.get("transferred_parameter_count", 0)),
+                "map_variable_links": len(overlay.get("map_variable_links_by_index", {})),
+                "map_array_links": len(overlay.get("map_array_links_by_index", {})),
+                "variable_ids": int(overlay.get("variable_identity_count", len(item.variable_identities))),
+                "linked_variable_ids": int(overlay.get("linked_variable_identity_count", 0)),
+                "resolved_variable_names": int(overlay.get("resolved_variable_identity_count", 0)),
+            },
+            "changed_views": list(change_summary.get("changed_views", ())) if isinstance(change_summary, dict) else [],
+            "named_variables_before": int(change_summary.get("named_variables_before", 0)) if isinstance(change_summary, dict) else 0,
+            "named_variables_after": int(change_summary.get("named_variables_after", 0)) if isinstance(change_summary, dict) else 0,
+            "render_error": render_error,
+            "files": output_files,
+        })
+
+    candidate_table = format_multi_object_candidate_table(candidates, language)
+    candidate_table_path = output_root / "Correlation_Candidates.txt"
+    candidate_table_path.write_text(
+        "ACS MULTI-OBJECT CORRELATION CANDIDATES\n"
+        "======================================\n\n"
+        + candidate_table,
+        encoding="utf-8",
+    )
+
+    merged_report_path = output_root / "Merged_Workspace_Index.txt"
+    merged_report_path.write_text(
+        format_multi_object_merged_index_report(final_objects, merged_index, candidates, language),
+        encoding="utf-8",
+    )
+    candidate_records = []
+    for candidate in candidates:
+        record = asdict(candidate)
+        candidate_records.append(record)
+    resolved_map_variable_link_count = sum(
+        len(items) for items in merged_index.resolved_map_variable_links_by_object.values()
+    )
+    resolved_map_array_link_count = sum(
+        len(items) for items in merged_index.resolved_map_array_links_by_object.values()
+    )
+    identity_layer = merged_index.variable_identity_layer
+    cross_object_variable_evidence_count = (
+        sum(
+            1 for evidence_items in identity_layer.evidence_by_id.values()
+            for evidence_item in evidence_items
+            if evidence_item.source == "cross_object_variable_evidence"
+        )
+        if identity_layer is not None else 0
+    )
+    summary = {
+        "schema": "acs-decompiler.multi-object-correlation",
+        "version": 1,
+        "language": language,
+        "input_object_count": len(input_paths),
+        "indexed_object_count": len(final_objects),
+        "indexing_errors": indexing_errors,
+        "render_errors": render_errors,
+        "correlation_rounds": int(rounds),
+        "summary": {
+            "unique_function_symbols": len(merged_index.functions_by_symbol),
+            "function_definitions": sum(len(items) for items in merged_index.definitions_by_symbol.values()),
+            "function_declarations": sum(len(items) for items in merged_index.declarations_by_symbol.values()),
+            "resolved_load_modules": len(merged_index.resolved_module_links),
+            "resolved_function_links": len(merged_index.resolved_function_links),
+            "resolved_map_variable_links": resolved_map_variable_link_count,
+            "resolved_map_array_links": resolved_map_array_link_count,
+            "confirmed_cross_object_bindings": (
+                len(merged_index.resolved_module_links)
+                + len(merged_index.resolved_function_links)
+                + resolved_map_variable_link_count
+                + resolved_map_array_link_count
+            ),
+            "function_abi_mismatches": len(merged_index.function_abi_mismatches),
+            "missing_dependencies": sum(len(items) for items in merged_index.missing_dependencies_by_object.values()),
+            "ambiguous_dependencies": sum(len(items) for items in merged_index.ambiguous_dependencies_by_object.values()),
+            "correlation_candidates": len(candidates),
+            "rejected_candidates": len(rejected),
+            "variable_identity_links": len(merged_index.variable_identity_layer.links) if merged_index.variable_identity_layer else 0,
+            "resolved_variable_names": len(merged_index.variable_identity_layer.resolved_names_by_id) if merged_index.variable_identity_layer else 0,
+            "cross_object_variable_evidence": cross_object_variable_evidence_count,
+            "variable_identity_conflicts": merged_index.variable_identity_layer.conflicting_component_count if merged_index.variable_identity_layer else 0,
+        },
+        "objects": object_results,
+        "candidates": candidate_records,
+        "rejected_candidates": list(rejected),
+        "linker_diagnostics": list(merged_index.linker_diagnostics),
+        "missing_dependencies_by_object": {
+            Path(path).name: list(items)
+            for path, items in merged_index.missing_dependencies_by_object.items()
+        },
+        "ambiguous_dependencies_by_object": {
+            Path(path).name: list(items)
+            for path, items in merged_index.ambiguous_dependencies_by_object.items()
+        },
+    }
+    summary_path = output_root / "Correlation_Summary.json"
+    summary_path.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    rejected_path = output_root / "Rejected_Candidates.txt"
+    rejected_path.write_text("\n".join(rejected) + ("\n" if rejected else ""), encoding="utf-8")
+    return {
+        "output_directory": str(output_root),
+        "summary": summary,
+        "merged_report": str(merged_report_path),
+        "candidate_table": str(candidate_table_path),
+        "candidate_table_text": candidate_table,
+        "summary_json": str(summary_path),
+        "rejected_report": str(rejected_path),
+    }
+
+
+
+LOCAL_COMPILER_SOURCE_ARCHIVES = {
+    "uzdoom_acc": "acc-master.zip",
+    "zandronum": "zandronum-master.zip",
+    "qzandronum": "Q-Zandronum-master.zip",
+    "gdcc": "GDCC-master.zip",
+}
+LOCAL_COMPILER_SOURCE_LABELS = {
+    "uzdoom_acc": "UZDoom ACC",
+    "zandronum": "Zandronum",
+    "qzandronum": "Q-Zandronum",
+    "gdcc": "GDCC",
+}
+LOCAL_SOURCE_EXTENSIONS = {
+    ".cpp", ".hpp", ".h", ".cc", ".c", ".inc", ".acs", ".txt",
+    ".cmake", ".md", ".inl", ".ipp", ".tcc", ".def", ".cxx", ".hh",
+}
+
+# Keep extracted source archives alive until the CLI update has finished.
+# The local transport adapter reads source files lazily while building databases.
+_CLI_LOCAL_SOURCE_ARCHIVE_TEMP: Optional[tempfile.TemporaryDirectory] = None
+_CLI_LOCAL_SOURCE_ARCHIVE_PATHS: Dict[str, Path] = {}
+
+
+def _resolve_cli_source_archive(
+    raw_value: str, expected_name: str, label: str, parser,
+) -> Path:
+    """Resolve one compiler ZIP, accepting either its path or its containing folder."""
+    candidate = Path(raw_value).expanduser().resolve()
+    if candidate.is_dir():
+        archive_path = candidate / expected_name
+        if not archive_path.is_file():
+            parser.error(
+                f"{label}: expected archive '{expected_name}' in directory {candidate}"
+            )
+        return archive_path.resolve()
+    if not candidate.is_file():
+        parser.error(f"{label}: archive or containing directory does not exist: {candidate}")
+    if candidate.name != expected_name:
+        parser.error(
+            f"{label}: expected archive named '{expected_name}', got '{candidate.name}'"
+        )
+    return candidate
+
+
+def _extract_cli_source_archive(archive_path: Path, destination: Path, label: str) -> Path:
+    """Safely extract a GitHub/Forgejo source ZIP and return its repository root."""
+    destination.mkdir(parents=True, exist_ok=True)
+    extracted_names = set()
+    try:
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            for info in archive.infolist():
+                raw_name = info.filename.replace("\\", "/")
+                if not raw_name or raw_name.endswith("/"):
+                    directory_name = raw_name.rstrip("/")
+                    if directory_name:
+                        normalized_directory = posixpath.normpath(directory_name)
+                        if (
+                            normalized_directory in {"", ".", ".."}
+                            or normalized_directory.startswith("../")
+                            or normalized_directory.startswith("/")
+                            or re.match(r"^[A-Za-z]:", normalized_directory)
+                        ):
+                            raise ParseError(
+                                f"Недопустимый путь каталога в архиве {archive_path.name}: {raw_name}"
+                            )
+                        (destination / Path(*normalized_directory.split("/"))).mkdir(
+                            parents=True, exist_ok=True
+                        )
+                    continue
+
+                normalized_name = posixpath.normpath(raw_name)
+                parts = normalized_name.split("/")
+                if (
+                    normalized_name in {"", ".", ".."}
+                    or normalized_name.startswith("../")
+                    or normalized_name.startswith("/")
+                    or any(part in {"", ".", ".."} for part in parts)
+                    or re.match(r"^[A-Za-z]:", normalized_name)
+                ):
+                    raise ParseError(
+                        f"Недопустимый путь файла в архиве {archive_path.name}: {raw_name}"
+                    )
+                if normalized_name in extracted_names:
+                    raise ParseError(
+                        f"Повторяющийся путь в архиве {archive_path.name}: {normalized_name}"
+                    )
+                extracted_names.add(normalized_name)
+
+                # ZIP entries can encode Unix symlinks. Do not materialize them
+                # when processing locally supplied compiler archives.
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    raise ParseError(
+                        f"Символические ссылки в исходных ZIP не поддерживаются: {normalized_name}"
+                    )
+
+                target = destination.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info, "r") as source_stream, target.open("wb") as target_stream:
+                    shutil.copyfileobj(source_stream, target_stream)
+    except (OSError, zipfile.BadZipFile, RuntimeError, EOFError) as exc:
+        raise ParseError(
+            f"Не удалось распаковать архив {archive_path} ({label}): {exc}"
+        ) from exc
+
+    # Repository archives normally contain exactly one wrapper directory,
+    # such as acc-master/. Return that directory rather than the extraction root.
+    visible_children = [
+        item for item in destination.iterdir()
+        if item.name not in {"__MACOSX", ".DS_Store"}
+    ]
+    if len(visible_children) == 1 and visible_children[0].is_dir():
+        return visible_children[0].resolve()
+    return destination.resolve()
+
+
+def _resolve_cli_local_source_directories(args, parser) -> Optional[Dict[str, Path]]:
+    """Resolve and extract the four named compiler archives for a local database update."""
+    global _CLI_LOCAL_SOURCE_ARCHIVE_TEMP, _CLI_LOCAL_SOURCE_ARCHIVE_PATHS
+
+    common_value = getattr(args, "source_dir", None)
+    explicit = {
+        "uzdoom_acc": getattr(args, "uzdoom_acc_source_dir", None),
+        "zandronum": getattr(args, "zandronum_source_dir", None),
+        "qzandronum": getattr(args, "qz_source_dir", None),
+        "gdcc": getattr(args, "gdcc_source_dir", None),
+    }
+    if not common_value and not any(explicit.values()):
+        return None
+
+    archive_paths: Dict[str, Path] = {}
+    if common_value:
+        common_root = Path(common_value).expanduser().resolve()
+        if not common_root.is_dir():
+            parser.error(f"--source-dir is not an existing directory: {common_root}")
+        missing_archives = [
+            name for name in LOCAL_COMPILER_SOURCE_ARCHIVES.values()
+            if not (common_root / name).is_file()
+        ]
+        if missing_archives:
+            parser.error(
+                f"--source-dir must contain all four compiler archives. Missing: "
+                + ", ".join(missing_archives)
+            )
+        for key, archive_name in LOCAL_COMPILER_SOURCE_ARCHIVES.items():
+            archive_paths[key] = (common_root / archive_name).resolve()
+
+    for key, raw_value in explicit.items():
+        if raw_value:
+            archive_paths[key] = _resolve_cli_source_archive(
+                raw_value, LOCAL_COMPILER_SOURCE_ARCHIVES[key],
+                LOCAL_COMPILER_SOURCE_LABELS[key], parser,
+            )
+
+    missing = [key for key in LOCAL_COMPILER_SOURCE_ARCHIVES if key not in archive_paths]
+    if missing:
+        parser.error(
+            "Local --mode update-db requires all four compiler ZIP archives. Missing: "
+            + ", ".join(LOCAL_COMPILER_SOURCE_LABELS[key] for key in missing)
+            + ". Use --source-dir with all four ZIP files, or provide the four individual "
+            "--*-source-dir options (each may point to its ZIP file or the folder containing it)."
+        )
+
+    return _prepare_local_source_archives(archive_paths, parser=parser)
+
+
+def _prepare_local_source_archives(
+    archive_paths: Dict[str, Path], *, parser=None,
+) -> Dict[str, Path]:
+    """Safely extract a complete, explicitly selected set of compiler ZIPs."""
+    global _CLI_LOCAL_SOURCE_ARCHIVE_TEMP, _CLI_LOCAL_SOURCE_ARCHIVE_PATHS
+
+    if _CLI_LOCAL_SOURCE_ARCHIVE_TEMP is not None:
+        _CLI_LOCAL_SOURCE_ARCHIVE_TEMP.cleanup()
+        _CLI_LOCAL_SOURCE_ARCHIVE_TEMP = None
+    _CLI_LOCAL_SOURCE_ARCHIVE_PATHS = {
+        key: Path(value).expanduser().resolve() for key, value in archive_paths.items()
+    }
+    workspace = tempfile.TemporaryDirectory(prefix="acs-compiler-source-archives-")
+    _CLI_LOCAL_SOURCE_ARCHIVE_TEMP = workspace
+    workspace_root = Path(workspace.name)
+
+    resolved: Dict[str, Path] = {}
+    required_files = {
+        "uzdoom_acc": ("zspecial.acs", "symbol.c"),
+        "zandronum": ("src/p_acs.cpp",),
+        "qzandronum": ("wikifiles/zspecial.acs", "wikifiles/zdefs.acs"),
+        "gdcc": ("BC/ZDACS/Code.hpp",),
+    }
+    try:
+        for key in LOCAL_COMPILER_SOURCE_ARCHIVES:
+            archive_path = _CLI_LOCAL_SOURCE_ARCHIVE_PATHS[key]
+            if not archive_path.is_file():
+                raise ParseError(
+                    f"Не найден локальный архив {LOCAL_COMPILER_SOURCE_LABELS[key]}: {archive_path}"
+                )
+            if archive_path.name != LOCAL_COMPILER_SOURCE_ARCHIVES[key]:
+                raise ParseError(
+                    f"Ожидался архив {LOCAL_COMPILER_SOURCE_ARCHIVES[key]}, получен {archive_path.name}"
+                )
+            progress_label = LOCAL_COMPILER_SOURCE_LABELS[key]
+            extracted_root = _extract_cli_source_archive(
+                archive_path, workspace_root / key, progress_label,
+            )
+            missing_files = [
+                name for name in required_files[key]
+                if not (extracted_root / name).is_file()
+            ]
+            if missing_files:
+                raise ParseError(
+                    f"Архив {archive_path.name} не похож на ожидаемый исходный архив "
+                    f"{progress_label}; отсутствуют файлы: {', '.join(missing_files)}"
+                )
+            resolved[key] = extracted_root
+    except Exception as exc:
+        workspace.cleanup()
+        _CLI_LOCAL_SOURCE_ARCHIVE_TEMP = None
+        _CLI_LOCAL_SOURCE_ARCHIVE_PATHS = {}
+        if parser is not None:
+            error_text = localize_runtime_error_text(exc, globals().get("_CLI_OUTPUT_LANGUAGE", "en"))
+            parser.error(f"Cannot prepare local compiler source archives: {error_text}")
+        raise
+
+    return resolved
+
+
+def _build_local_source_http_getter(source_roots: Dict[str, Path]):
+    """Create an offline transport adapter so local checkouts use the normal database parsers."""
+    repository_specs = {
+        "uzdoom_acc": {
+            "repository": ACC_REMOTE_REPOSITORIES[0], "kind": "forgejo", "tree": False,
+        },
+        "zandronum": {
+            "repository": ZANDRONUM_REMOTE_REPOSITORY, "kind": "github", "tree": True,
+        },
+        "qzandronum": {
+            "repository": QZ_REMOTE_REPOSITORY, "kind": "github", "tree": False,
+        },
+        "gdcc": {
+            "repository": GDCC_REMOTE_REPOSITORY, "kind": "github", "tree": True,
+        },
+    }
+    snapshots: Dict[str, Dict[str, object]] = {}
+
+    for key, spec in repository_specs.items():
+        root = source_roots[key]
+        files: Dict[str, Dict[str, object]] = {}
+        for path in sorted(root.rglob("*"), key=lambda item: item.as_posix().casefold()):
+            if not path.is_file() or path.is_symlink():
+                continue
+            rel = path.relative_to(root).as_posix()
+            parts = Path(rel).parts
+            if any(part in {".git", ".hg", ".svn", "__pycache__"} for part in parts):
+                continue
+            if path.suffix.lower() not in LOCAL_SOURCE_EXTENSIONS and path.name != "CMakeLists.txt":
+                continue
+            try:
+                content = path.read_bytes()
+            except OSError as exc:
+                raise ParseError(f"Не удалось прочитать локальный исходник {path}: {exc}") from exc
+            git_blob_sha = hashlib.sha1(
+                b"blob " + str(len(content)).encode("ascii") + b"\0" + content
+            ).hexdigest()
+            files[rel] = {
+                "path": path, "size": len(content), "sha": git_blob_sha,
+            }
+
+        if not files:
+            raise ParseError(f"В каталоге исходников {root} не найдено файлов поддерживаемых типов.")
+        snapshot_hasher = hashlib.sha256()
+        for rel, item in sorted(files.items()):
+            snapshot_hasher.update(rel.encode("utf-8", errors="surrogatepass"))
+            snapshot_hasher.update(b"\0")
+            snapshot_hasher.update(str(item["sha"]).encode("ascii"))
+            snapshot_hasher.update(b"\n")
+        snapshots[key] = {
+            "root": root, "commit": snapshot_hasher.hexdigest(), "files": files,
+        }
+
+    def local_get_bytes(url: str) -> bytes:
+        parsed = urllib.parse.urlsplit(url)
+        for key, spec in repository_specs.items():
+            repo = spec["repository"]
+            snapshot = snapshots[key]
+            commit = str(snapshot["commit"])
+            files = snapshot["files"]
+            if url == repo["api_url"]:
+                if spec["kind"] == "github":
+                    payload = {"sha": commit, "commit": {"committer": {"date": ""}}}
+                else:
+                    payload = {"commit": {"id": commit, "committer": {"date": ""}}}
+                return json.dumps(payload).encode("utf-8")
+
+            tree_template = repo.get("tree_url")
+            if tree_template and url == tree_template.format(commit=commit):
+                entries = [
+                    {
+                        "path": rel, "type": "blob", "mode": "100644",
+                        "sha": item["sha"], "size": item["size"],
+                    }
+                    for rel, item in sorted(files.items())
+                ]
+                return json.dumps({"sha": commit, "truncated": False, "tree": entries}).encode("utf-8")
+
+            raw_templates = []
+            raw_commit_template = repo.get("raw_commit")
+            if raw_commit_template:
+                raw_templates.append(raw_commit_template.format(commit=commit, file=""))
+            raw_branch_template = repo.get("raw_branch")
+            if raw_branch_template:
+                raw_templates.append(raw_branch_template.format(file=""))
+            for prefix in raw_templates:
+                if url.startswith(prefix):
+                    rel = urllib.parse.unquote(url[len(prefix):].split("?", 1)[0]).replace("\\", "/")
+                    rel = posixpath.normpath(rel)
+                    if not rel or rel in {".", ".."} or rel.startswith("../") or rel.startswith("/"):
+                        raise ParseError(f"Недопустимый путь локального исходника: {rel}")
+                    item = files.get(rel)
+                    if item is None:
+                        error = FileNotFoundError(f"Локальный исходник не найден: {key}/{rel}")
+                        error.code = 404
+                        raise error
+                    return Path(item["path"]).read_bytes()
+
+        raise ParseError(
+            "Локальный режим не выполняет сетевые запросы; неизвестный URL отклонён: "
+            + url
+        )
+
+    return local_get_bytes, snapshots
+
+
+def _stamp_local_acc_database(
+    cache_dir: Path, database: ACCDatabase, *, profile: str,
+    archive_paths: Dict[str, Path], snapshots: Dict[str, Dict[str, object]],
+) -> None:
+    """Persist stable ZIP archive provenance without retaining temporary extraction paths."""
+    manifest = _load_acc_manifest(cache_dir)
+    manifest["source_mode"] = "local"
+    manifest["source_roots"] = {key: str(path) for key, path in archive_paths.items()}
+    manifest["source_archives"] = {key: path.name for key, path in archive_paths.items()}
+    manifest["source_snapshot_ids"] = {
+        key: str(item["commit"]) for key, item in snapshots.items()
+    }
+    if profile == "standard":
+        database.source_label = (
+            f"Local sources: UZDoom ACC ({archive_paths['uzdoom_acc']}) + "
+            f"Zandronum ({archive_paths['zandronum']})"
+        )
+        database.source_repository = f"local:{archive_paths['uzdoom_acc']}"
+        database.source_commit = str(snapshots["uzdoom_acc"]["commit"])
+        database.source_commit_date = ""
+        database.zandronum_source_repository = f"local:{archive_paths['zandronum']}"
+        database.zandronum_source_commit = str(snapshots["zandronum"]["commit"])
+        database.zandronum_source_commit_date = ""
+    else:
+        database.source_label = f"Local source: Q-Zandronum ({archive_paths['qzandronum']})"
+        database.source_repository = f"local:{archive_paths['qzandronum']}"
+        database.source_commit = str(snapshots["qzandronum"]["commit"])
+        database.source_commit_date = ""
+        previous_native_path = str(database.native_source_path or "")
+        database.native_source_path = (
+            f"Shared local UZDoom ACC archive: {archive_paths['uzdoom_acc']}!/{QZ_SYMBOL_FILE}"
+        )
+        database.files_loaded = [
+            item for item in database.files_loaded if str(item) != previous_native_path
+        ]
+        database.files_loaded.append(database.native_source_path)
+        manifest["source_mode"] = "local"
+        manifest["symbol_source_root"] = str(archive_paths["uzdoom_acc"])
+        manifest["symbol_source_snapshot_id"] = str(snapshots["uzdoom_acc"]["commit"])
+    save_cached_acc_database(database, manifest=manifest, cache_dir=cache_dir)
+
+
+LOCAL_DATABASE_SOURCE_SELECTION_FILE = "Database_Update_Sources.json"
+
+
+def _database_source_selection_path() -> Path:
+    """Return the persistent source-selection file beside the installed databases."""
+    return application_directory() / LOCAL_DATABASE_SOURCE_SELECTION_FILE
+
+
+def _save_local_database_source_selection(
+    archive_paths: Dict[str, Path], snapshots: Dict[str, Dict[str, object]],
+) -> None:
+    """Remember that local ZIPs are the selected update source until explicitly overridden."""
+    payload = {
+        "schema": 1,
+        "mode": "local",
+        "archives": {
+            key: str(Path(archive_paths[key]).expanduser().resolve())
+            for key in LOCAL_COMPILER_SOURCE_ARCHIVES
+        },
+        "archive_names": dict(LOCAL_COMPILER_SOURCE_ARCHIVES),
+        "snapshot_ids": {
+            key: str(snapshots[key]["commit"]) for key in LOCAL_COMPILER_SOURCE_ARCHIVES
+        },
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _atomic_write(
+        _database_source_selection_path(),
+        json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8") + b"\n",
+    )
+
+
+def _save_online_database_source_selection() -> None:
+    """Persist an explicit switch back to official repositories."""
+    payload = {
+        "schema": 1,
+        "mode": "online",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _atomic_write(
+        _database_source_selection_path(),
+        json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8") + b"\n",
+    )
+
+
+def _load_saved_local_database_source_archives() -> Optional[Dict[str, Path]]:
+    """Load persisted local ZIP selection; never silently fall back online if it is broken."""
+    path = _database_source_selection_path()
+    if not path.is_file():
+        # Migrate local ZIP selections written by the previous CLI updater,
+        # which stamped ACC/GDCC manifests but did not yet persist a central
+        # source-selection file.
+        standard_manifest = _load_acc_manifest(acc_cache_directory())
+        qz_manifest = _load_acc_manifest(qz_acc_cache_directory())
+        gdcc_manifest: Dict[str, object] = {}
+        try:
+            candidate = json.loads(
+                (gdcc_database_directory() / "manifest.json").read_text(encoding="utf-8")
+            )
+            if isinstance(candidate, dict):
+                gdcc_manifest = candidate
+        except (OSError, ValueError, TypeError):
+            pass
+        local_manifests = [
+            manifest for manifest in (standard_manifest, qz_manifest, gdcc_manifest)
+            if str(manifest.get("source_mode", "")).casefold() == "local"
+        ]
+        if not local_manifests:
+            return None
+
+        migrated_paths: Dict[str, Path] = {}
+        for manifest in (standard_manifest, qz_manifest):
+            roots = manifest.get("source_roots")
+            if isinstance(roots, dict):
+                for key, raw_path in roots.items():
+                    if key in LOCAL_COMPILER_SOURCE_ARCHIVES and raw_path:
+                        migrated_paths[key] = Path(str(raw_path)).expanduser()
+        gdcc_source_path = gdcc_manifest.get("source_root")
+        if gdcc_source_path:
+            migrated_paths["gdcc"] = Path(str(gdcc_source_path)).expanduser()
+        missing_keys = [key for key in LOCAL_COMPILER_SOURCE_ARCHIVES if key not in migrated_paths]
+        if missing_keys:
+            raise ParseError(
+                "Обнаружена локальная база, созданная предыдущей версией CLI, но её манифест "
+                "не содержит всех путей к ZIP-архивам. Повтори локальное обновление с --source-dir "
+                "или укажи четыре архива отдельно; автоматического перехода на интернет не будет."
+            )
+        for key, archive_path in migrated_paths.items():
+            expected_name = LOCAL_COMPILER_SOURCE_ARCHIVES[key]
+            if not archive_path.is_file() or archive_path.name != expected_name:
+                raise ParseError(
+                    "Обнаружена ранее выбранная локальная база, но ZIP-архив недоступен: "
+                    f"{LOCAL_COMPILER_SOURCE_LABELS[key]} — {archive_path}. "
+                    "Верни архив на прежнее место, повторно укажи локальные источники "
+                    "или явно используй --online."
+                )
+        return {key: migrated_paths[key].resolve() for key in LOCAL_COMPILER_SOURCE_ARCHIVES}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        raise ParseError(f"Не удалось прочитать выбранные источники обновления {path}: {exc}") from exc
+    if not isinstance(payload, dict) or payload.get("schema") != 1:
+        raise ParseError(f"Неизвестный формат файла выбора источников: {path}")
+    selected_mode = str(payload.get("mode", "")).casefold()
+    if selected_mode == "online":
+        return None
+    if selected_mode != "local":
+        raise ParseError(f"Неизвестный режим источника обновления в {path}: {selected_mode!r}")
+    archives = payload.get("archives")
+    if not isinstance(archives, dict):
+        raise ParseError(f"В {path} отсутствует список локальных ZIP-архивов.")
+
+    resolved: Dict[str, Path] = {}
+    missing: List[str] = []
+    for key, expected_name in LOCAL_COMPILER_SOURCE_ARCHIVES.items():
+        raw_path = archives.get(key)
+        if not raw_path:
+            missing.append(f"{LOCAL_COMPILER_SOURCE_LABELS[key]}: путь не сохранён")
+            continue
+        archive_path = Path(str(raw_path)).expanduser()
+        if not archive_path.is_file():
+            missing.append(f"{LOCAL_COMPILER_SOURCE_LABELS[key]}: {archive_path}")
+            continue
+        if archive_path.name != expected_name:
+            missing.append(
+                f"{LOCAL_COMPILER_SOURCE_LABELS[key]}: ожидался {expected_name}, найден {archive_path.name}"
+            )
+            continue
+        resolved[key] = archive_path.resolve()
+    if missing:
+        raise ParseError(
+            "Ранее были выбраны локальные ZIP-источники, но часть архивов больше недоступна:\n- "
+            + "\n- ".join(missing)
+            + "\nОбновление через интернет не будет запущено автоматически. "
+            "Верните ZIP-файлы на прежние места, задайте новые пути через --source-dir / "
+            "--*-source-dir или явно используйте --online."
+        )
+    return resolved
+
+
+def _stamp_local_gdcc_database(
+    archive_paths: Dict[str, Path], snapshots: Dict[str, Dict[str, object]],
+) -> None:
+    """Persist local GDCC archive provenance after the source-driven database build."""
+    gdcc_root = gdcc_database_directory()
+    manifest_path = gdcc_root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["source_mode"] = "local"
+    manifest["source_root"] = str(Path(archive_paths["gdcc"]).resolve())
+    manifest["source_archive"] = Path(archive_paths["gdcc"]).name
+    manifest["source_archive_paths"] = {
+        key: str(Path(archive_paths[key]).resolve()) for key in LOCAL_COMPILER_SOURCE_ARCHIVES
+    }
+    manifest["source_snapshot_id"] = str(snapshots["gdcc"]["commit"])
+    manifest["source_snapshot_ids"] = {
+        key: str(snapshots[key]["commit"]) for key in LOCAL_COMPILER_SOURCE_ARCHIVES
+    }
+    manifest["generation_method"] = (
+        "Built from the explicitly selected local GDCC source ZIP archive; no network access."
+    )
+    _atomic_write(
+        manifest_path,
+        json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n",
+    )
+
+
+def _cleanup_cli_local_source_archives() -> None:
+    """Release the temporary extracted ZIP trees after a completed update."""
+    global _CLI_LOCAL_SOURCE_ARCHIVE_TEMP, _CLI_LOCAL_SOURCE_ARCHIVE_PATHS
+    if _CLI_LOCAL_SOURCE_ARCHIVE_TEMP is not None:
+        _CLI_LOCAL_SOURCE_ARCHIVE_TEMP.cleanup()
+        _CLI_LOCAL_SOURCE_ARCHIVE_TEMP = None
+    _CLI_LOCAL_SOURCE_ARCHIVE_PATHS = {}
+
+
+def _run_cli_database_update(
+    local_source_roots: Optional[Dict[str, Path]] = None, language: str = "en",
+) -> int:
+    """Run the GUI database updater from CLI, with an optional fully offline source mode."""
+    progress = lambda message: print(
+        f"[update-db] {_localize_cli_update_progress(str(message), language)}", flush=True
+    )
+    archive_paths = dict(_CLI_LOCAL_SOURCE_ARCHIVE_PATHS) if local_source_roots is not None else {}
+    http_getter = None
+    snapshots: Dict[str, Dict[str, object]] = {}
+    if local_source_roots is not None:
+        progress("Локальный режим: сетевые запросы отключены; распаковываю и анализирую четыре ZIP-архива.")
+        http_getter, snapshots = _build_local_source_http_getter(local_source_roots)
+        _save_local_database_source_selection(archive_paths, snapshots)
+        for key in ("uzdoom_acc", "zandronum", "qzandronum", "gdcc"):
+            progress(
+                f"{key}: {archive_paths.get(key, local_source_roots[key])} "
+                f"(snapshot {str(snapshots[key]['commit'])[:12]})"
+            )
+    else:
+        progress("Режим обновления из официальных репозиториев.")
+
+    failures: List[str] = []
+    try:
+        progress("Обновляю общую базу UZDoom ACC / Zandronum...")
+        standard_status, standard_db, standard_message = update_acc_database_from_repository(
+            cache_dir=acc_cache_directory(), http_getter=http_getter, progress=progress
+        )
+        if local_source_roots is not None:
+            _stamp_local_acc_database(
+                acc_cache_directory(), standard_db, profile="standard",
+                archive_paths=archive_paths, snapshots=snapshots,
+            )
+        progress(f"UZDoom ACC / Zandronum: {standard_status}")
+        if local_source_roots is not None:
+            standard_message += (
+                "\n\nИсточник: локальные каталоги исходников (без сетевых запросов).\n"
+                f"UZDoom ACC archive: {archive_paths['uzdoom_acc']}\n"
+                f"Zandronum archive: {archive_paths['zandronum']}"
+            )
+        print(_localize_cli_database_update_message(standard_message, language, "standard"))
+    except Exception as exc:
+        standard_status, standard_db = None, None
+        error_text = localize_runtime_error_text(exc, language)
+        failures.append(f"UZDoom ACC / Zandronum: {type(exc).__name__}: {error_text}")
+        print(f"[FAILED] {failures[-1]}", file=sys.stderr, flush=True)
+
+    try:
+        if standard_db is None and local_source_roots is None:
+            # Match the GUI updater's independent-profile behavior: when the
+            # remote standard update fails, QZ may still use an already
+            # installed, hash-verified UZDoom symbol.c snapshot. Offline local
+            # mode must never fall back to a source tree outside its arguments.
+            standard_db = load_cached_acc_database(acc_cache_directory())
+        if standard_db is None:
+            raise ParseError(
+                "Q-Zandronum cannot be updated: no UZDoom ACC database with a verified "
+                "symbol.c from the selected source is available." if language == "en" else
+                "Q-Zandronum нельзя обновить: нет доступной базы UZDoom ACC "
+                "с проверенным symbol.c из выбранного источника."
+            )
+        progress("Обновляю изолированную базу Q-Zandronum...")
+        qz_status, qz_db, qz_message = update_qz_acc_database_from_repository(
+            cache_dir=qz_acc_cache_directory(),
+            shared_acc_cache_dir=acc_cache_directory(),
+            http_getter=http_getter, progress=progress,
+        )
+        if local_source_roots is not None:
+            _stamp_local_acc_database(
+                qz_acc_cache_directory(), qz_db, profile="qz",
+                archive_paths=archive_paths, snapshots=snapshots,
+            )
+        progress(f"Q-Zandronum: {qz_status}")
+        if local_source_roots is not None:
+            qz_message += (
+                "\n\nИсточник: локальные каталоги исходников (без сетевых запросов).\n"
+                f"Q-Zandronum archive: {archive_paths['qzandronum']}\n"
+                f"Shared symbol.c: {archive_paths['uzdoom_acc']}!/{QZ_SYMBOL_FILE}"
+            )
+        print(_localize_cli_database_update_message(qz_message, language, "qz"))
+    except Exception as exc:
+        error_text = localize_runtime_error_text(exc, language)
+        failures.append(f"Q-Zandronum: {type(exc).__name__}: {error_text}")
+        print(f"[FAILED] {failures[-1]}", file=sys.stderr, flush=True)
+
+    try:
+        progress("Обновляю отдельную GDCC Database...")
+        gdcc_status, gdcc_message = update_gdcc_database_from_repository(
+            http_getter=http_getter, progress=progress
+        )
+        if local_source_roots is not None:
+            _stamp_local_gdcc_database(archive_paths, snapshots)
+        progress(f"GDCC: {gdcc_status}")
+        if local_source_roots is not None:
+            gdcc_message = gdcc_message.replace(
+                "обновлена непосредственно из официального репозитория",
+                "собрана из локального ZIP-архива исходников",
+            )
+            gdcc_message += f"\nЛокальный архив исходников: {archive_paths['gdcc']}"
+        print(_localize_cli_database_update_message(gdcc_message, language, "gdcc"))
+    except Exception as exc:
+        error_text = localize_runtime_error_text(exc, language)
+        failures.append(f"GDCC: {type(exc).__name__}: {error_text}")
+        print(f"[FAILED] {failures[-1]}", file=sys.stderr, flush=True)
+
+    if failures:
+        print("\nDatabase update finished with errors:", file=sys.stderr)
+        for failure in failures:
+            print(f"- {failure}", file=sys.stderr)
+        return 2
+    print("\nAll compiler databases were updated successfully.")
+    return 0
+
+def _detect_cli_default_language(
+    platform_name: Optional[str] = None, windows_ui_language: Optional[int] = None,
+) -> str:
+    """Use Russian only on Russian-language Windows; use English everywhere else.
+
+    Windows UI language is used instead of the process locale so that an
+    English Windows installation with a Russian regional format still gets
+    English CLI output. The optional arguments make the policy deterministic
+    in tests without requiring a Windows host.
+    """
+    selected_platform = sys.platform if platform_name is None else str(platform_name)
+    if selected_platform != "win32":
+        return "en"
+
+    language_id = windows_ui_language
+    if language_id is None:
+        try:
+            import ctypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            get_user_language = kernel32.GetUserDefaultUILanguage
+            get_user_language.restype = ctypes.c_ushort
+            language_id = int(get_user_language())
+            if not language_id:
+                get_system_language = kernel32.GetSystemDefaultUILanguage
+                get_system_language.restype = ctypes.c_ushort
+                language_id = int(get_system_language())
+        except Exception:
+            # Fail closed to English: never expose Russian CLI text simply
+            # because Windows language detection was unavailable.
+            return "en"
+
+    # LANGID's low 10 bits hold the primary language identifier; Russian is 0x19.
+    return "ru" if (int(language_id) & 0x03FF) == 0x0019 else "en"
+
+
+def _localize_cli_update_progress(message: str, language: str) -> str:
+    """Translate repository-updater progress messages for English CLI sessions."""
+    if language != "en":
+        return message
+    exact = {
+        "Режим обновления из официальных репозиториев.":
+            "Updating from official repositories.",
+        "ACC и Zandronum runtime ABI уже актуальны; исходники не скачиваются.":
+            "ACC and Zandronum runtime ABI are up to date; no source files need downloading.",
+        "База Q-Zandronum и ACC symbol.c уже актуальны; файлы не скачиваются.":
+            "Q-Zandronum and ACC symbol.c are up to date; no files need downloading.",
+        "Проверяю текущий commit GitHub/DavidPH/GDCC...":
+            "Checking the current GitHub/DavidPH/GDCC commit...",
+        "Обновляю общую базу UZDoom ACC / Zandronum...":
+            "Updating the shared UZDoom ACC / Zandronum database...",
+        "Обновляю изолированную базу Q-Zandronum...":
+            "Updating the isolated Q-Zandronum database...",
+        "Обновляю отдельную GDCC Database...":
+            "Updating the separate GDCC Database...",
+    }
+    if message in exact:
+        return exact[message]
+    if message.startswith("Проверяю "):
+        return "Checking " + message[len("Проверяю "):].removesuffix("...") + "..."
+    if message.startswith("Использую общий "):
+        return "Using shared " + message[len("Использую общий "):].removesuffix("...") + "..."
+    if message.startswith("Использую локальный "):
+        return "Reusing cached local " + message[len("Использую локальный "):].replace("; commit не изменился.", "; commit unchanged.")
+    if message.startswith("Загружаю исходники GitHub "):
+        return "Downloading GitHub sources " + message[len("Загружаю исходники GitHub "):].removesuffix("...") + "..."
+    if message.startswith("Загружаю "):
+        return "Downloading " + message[len("Загружаю "):].removesuffix("...") + "..."
+    if message.startswith("Получаю дерево GitHub/DavidPH/GDCC commit "):
+        return "Fetching GitHub/DavidPH/GDCC tree for commit " + message.rsplit(" ", 1)[-1].removesuffix("...") + "..."
+    if message.startswith("Обновляю "):
+        subject = message[len("Обновляю "):].removesuffix("...")
+        return "Updating " + subject + "..."
+    if message.startswith("Локальный режим:"):
+        return "Offline mode: network requests are disabled; extracting and analyzing the four ZIP archives."
+    if re.fullmatch(r"(?:uzdoom_acc|zandronum|qzandronum|gdcc): .+", message):
+        key, details = message.split(": ", 1)
+        return f"{key}: {details}"
+    return localize_runtime_error_text(message, "en")
+
+
+def _localize_cli_database_update_message(message: str, language: str, profile: str) -> str:
+    """Translate database-update summaries without changing the GUI updater language."""
+    if language != "en":
+        return message
+    if profile == "gdcc":
+        return localize_gdcc_update_message(message, "en")
+
+    replacements = (
+        ("Общая база UZDoom / Zandronum обновлена.", "The shared UZDoom / Zandronum database was updated."),
+        ("Обновлений нет. ACC соответствует commit", "No updates. ACC matches commit"),
+        ("Zandronum runtime —", "Zandronum runtime matches commit"),
+        ("База Q-Zandronum обновлена отдельно от стандартной ACC_Database.", "The Q-Zandronum database was updated separately from the standard ACC_Database."),
+        ("База Q-Zandronum уже соответствует commit", "The Q-Zandronum database already matches commit"),
+        ("Таблица native P-code:", "Native P-code table:"),
+        ("(общий источник UZDoom ACC)", "(shared UZDoom ACC source)"),
+        ("symbol.c commit:", "symbol.c commit:"),
+        ("Дата symbol.c:", "symbol.c date:"),
+        ("Дата commit:", "Commit date:"),
+        ("Native P-code из symbol.c:", "Native P-code from symbol.c:"),
+        ("Репозиторий Q-Zandronum:", "Q-Zandronum repository:"),
+        ("Последнее изменение Q-Zandronum:", "Last Q-Zandronum change:"),
+        ("Добавлено из Zandronum:", "Added from Zandronum:"),
+        ("Загружено исходников Zandronum:", "Zandronum source files downloaded:"),
+        ("symbol.c соответствует commit", "symbol.c matches commit"),
+        ("Обнаруженные конфликты:", "Detected conflicts:"),
+        ("Конфликтов:", "Conflicts:"),
+        ("Константы:", "Constants:"),
+        ("Кэш сохранён:", "Cache saved:"),
+        ("Папка базы:", "Database folder:"),
+        ("Папка:", "Folder:"),
+        ("Источник: локальные каталоги исходников (без сетевых запросов).", "Source: local source ZIP archives (no network requests)."),
+        ("Локальный архив исходников:", "Local source archive:"),
+        ("дата не указана", "date not specified"),
+        ("не указана", "not specified"),
+        ("\n  Нет\n", "\n  None\n"),
+    )
+    for old, new in replacements:
+        message = message.replace(old, new)
+    message = message.replace(" диагностик);", " diagnostics);")
+    if "ВНИМАНИЕ: include closure Zandronum неполный" in message:
+        message = message.replace(
+            "ВНИМАНИЕ: include closure Zandronum неполный",
+            "WARNING: Zandronum include closure is incomplete",
+        ).replace(
+            "повторная попытка будет не чаще одного раза в 6 часов.",
+            "a retry will be attempted no more than once every 6 hours.",
+        )
+    message = message.replace("Конфликтов:", "Conflicts:").replace("Диагностика include closure:", "Include closure diagnostics:")
+    if _cached_re_search(r"[А-Яа-яЁё]", message):
+        # Avoid leaking an untranslated Russian diagnostic into an English CLI.
+        return "Database update completed, but some diagnostic details could not be translated. Check the database manifest and application log."
+    return message
+
+
+def _detect_cli_language_from_argv(argv: Optional[Sequence[str]] = None) -> str:
+    """Detect the help language, honoring an explicit --language even before argparse handles --help."""
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    for index, value in enumerate(arguments):
+        if value == "--language" and index + 1 < len(arguments):
+            candidate = arguments[index + 1].strip().lower()
+            if candidate in {"ru", "en"}:
+                return candidate
+        if value.startswith("--language="):
+            candidate = value.split("=", 1)[1].strip().lower()
+            if candidate in {"ru", "en"}:
+                return candidate
+    return _detect_cli_default_language()
+
+
+def _format_qz_cli_help(language: str = "en") -> str:
+    """Return the dedicated CLI reference for the isolated Q-Zandronum profile."""
+    if language == "ru":
+        return """ПРОФИЛЬ Q-ZANDRONUM В CLI
+
+Назначение:
+  --profile qz переключает анализ ACS-объектников на отдельную базу
+  Q-Zandronum: ACC_Database/Q_Zandr_Database/.
+
+Поддерживаемые режимы:
+  acs, all, disasm, meta, vars, warnings, accdb, cfg, correlate.
+  Режим all сохраняет полный набор отчётов одного объектника.
+  При correlate все переданные .o анализируются с одной и той же QZ-базой.
+
+Примеры:
+  py ACS_Inspector_Decompiler.py --mode acs --profile qz INPUT.o -o OUTPUT.acs
+  py ACS_Inspector_Decompiler.py --mode all --profile qz INPUT.o --output-dir QZ_Results
+  py ACS_Inspector_Decompiler.py --mode disasm --profile qz INPUT.o -o P-code.txt
+  py ACS_Inspector_Decompiler.py --mode vars --profile qz INPUT.o -o Variables.txt
+  py ACS_Inspector_Decompiler.py --mode correlate --profile qz A.o B.o
+  py ACS_Inspector_Decompiler.py --mode accdb --profile qz -o QZ_ACC_Database.txt
+
+Обновление и ограничения:
+  Установите QZ-базу командой:
+    py ACS_Inspector_Decompiler.py --mode update-db
+  Либо обновите все базы из каталога с четырьмя ZIP-архивами:
+    py ACS_Inspector_Decompiler.py --mode update-db --source-dir "ПУТЬ_К_ПАПКЕ_С_ZIP"
+  --mode update-db обновляет все профили и не принимает --profile qz.
+  --mode gdcc-db-audit относится к отдельной GDCC-базе и не использует QZ.
+  --acc-dir нельзя сочетать с --profile qz: QZ загружается только из своей
+  установленной базы. Если QZ-база отсутствует или повреждена, программа
+  завершится с ошибкой и не переключится на стандартную базу автоматически.
+
+Дополнительная справка по всем параметрам:
+  py ACS_Inspector_Decompiler.py --help"""
+
+    return """Q-ZANDRONUM CLI PROFILE
+
+Purpose:
+  --profile qz switches ACS object analysis to the isolated Q-Zandronum
+  database: ACC_Database/Q_Zandr_Database/.
+
+Supported modes:
+  acs, all, disasm, meta, vars, warnings, accdb, cfg, correlate.
+  The all mode saves the complete report set for one object.
+  In correlate mode, every input .o file uses the same Q-Zandronum database.
+
+Examples:
+  py ACS_Inspector_Decompiler.py --mode acs --profile qz INPUT.o -o OUTPUT.acs
+  py ACS_Inspector_Decompiler.py --mode all --profile qz INPUT.o --output-dir QZ_Results
+  py ACS_Inspector_Decompiler.py --mode disasm --profile qz INPUT.o -o P-code.txt
+  py ACS_Inspector_Decompiler.py --mode vars --profile qz INPUT.o -o Variables.txt
+  py ACS_Inspector_Decompiler.py --mode correlate --profile qz A.o B.o
+  py ACS_Inspector_Decompiler.py --mode accdb --profile qz -o QZ_ACC_Database.txt
+
+Updating and limitations:
+  Install/update the Q-Zandronum database with:
+    py ACS_Inspector_Decompiler.py --mode update-db
+  Or update all databases from a directory containing the four ZIP archives:
+    py ACS_Inspector_Decompiler.py --mode update-db --source-dir "PATH_TO_ZIP_FOLDER"
+  --mode update-db refreshes all profiles and does not accept --profile qz.
+  --mode gdcc-db-audit uses the separate GDCC database, not the QZ profile.
+  Do not combine --acc-dir with --profile qz: QZ is loaded only from its
+  installed database. If the QZ database is missing or invalid, the command
+  fails instead of silently falling back to the standard database.
+
+For the complete list of options:
+  py ACS_Inspector_Decompiler.py --help"""
+
+
+def write_cli_all_data(
+    parsed: "ACSFile",
+    database: ACCDatabase,
+    input_path: str,
+    output_directory: str,
+    language: str,
+) -> Tuple[Path, List[str]]:
+    """Write the same seven single-object artifacts as the GUI Save all data action."""
+    target_dir = Path(output_directory).expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    # ACS emission also materializes the numeric provenance records. Reuse the
+    # same parsed object and emission pass for ACS, warnings, and the JSON sidecar.
+    acs_text = parsed.pseudo_acs_text()
+    outputs = (
+        ("ACS_Decompiled.acs", acs_text),
+        ("P-code.txt", parsed.disassembly_text),
+        ("Metadata.txt", parsed.metadata_text(language=language)),
+        ("Variable_Analysis.txt", parsed.variable_analysis_text),
+        ("Warnings.txt", manual_review_warning_report(acs_text, language)),
+        ("ACC_Database.txt", database.report_text(language)),
+        (
+            "Numeric_Provenance.json",
+            numeric_provenance_json(
+                input_path,
+                parsed.numeric_emission_records,
+                parsed.numeric_diagnostics,
+                getattr(parsed, "_global_numeric_model", None),
+            ),
+        ),
+    )
+
+    written: List[str] = []
+    for filename, content in outputs:
+        (target_dir / filename).write_text(content, encoding="utf-8")
+        written.append(filename)
+    return target_dir, written
+
+
 def main() -> None:
     """Command-line entry point for GUI startup and non-interactive modes.
     Argument parsing selects the requested operation (for example decompile,
     disassemble, metadata, variables, warnings, ACC database, or CFG output),
     loads the required input/database, and writes the result or starts the Tk
     application. The GUI is not created for report-only CLI invocations."""
-    parser = argparse.ArgumentParser(description=f"ACS inspector and decompiler {APP_VERSION}")
-    parser.add_argument("file", nargs="?", help="compiled ACS .o object file")
+    help_language = _detect_cli_language_from_argv()
+    tr = lambda english, russian: russian if help_language == "ru" else english
+    parser = argparse.ArgumentParser(
+        description=tr(
+            f"ACS inspector and decompiler {APP_VERSION}",
+            f"Инспектор и декомпилятор ACS {APP_VERSION}",
+        ),
+        epilog=tr(
+            "Examples:\n"
+            "  py ACS_Inspector_Decompiler.py --mode acs INPUT.o -o OUTPUT.acs\n"
+            "  py ACS_Inspector_Decompiler.py --mode all INPUT.o --output-dir ACS_Results\n"
+            "  py ACS_Inspector_Decompiler.py --mode all --profile qz INPUT.o --output-dir QZ_Results\n"
+            "  py ACS_Inspector_Decompiler.py --mode vars --language ru INPUT.o\n"
+            "  py ACS_Inspector_Decompiler.py --mode vars --language en INPUT.o\n"
+            "  py ACS_Inspector_Decompiler.py --mode disasm --profile qz INPUT.o -o P-code.txt\n"
+            "  py ACS_Inspector_Decompiler.py --mode correlate --profile qz A.o B.o\n"
+            "  py ACS_Inspector_Decompiler.py --mode update-db\n"
+            "  py ACS_Inspector_Decompiler.py --mode update-db --source-dir ZIP_FOLDER\n"
+            "  py ACS_Inspector_Decompiler.py --mode update-db --online\n"
+            "Q-Zandronum profile details: py ACS_Inspector_Decompiler.py --help-qz",
+            "Примеры:\n"
+            "  py ACS_Inspector_Decompiler.py --mode acs INPUT.o -o OUTPUT.acs\n"
+            "  py ACS_Inspector_Decompiler.py --mode all INPUT.o --output-dir ACS_Results\n"
+            "  py ACS_Inspector_Decompiler.py --mode all --profile qz INPUT.o --output-dir QZ_Results\n"
+            "  py ACS_Inspector_Decompiler.py --mode vars --language ru INPUT.o\n"
+            "  py ACS_Inspector_Decompiler.py --mode vars --language en INPUT.o\n"
+            "  py ACS_Inspector_Decompiler.py --mode disasm --profile qz INPUT.o -o P-code.txt\n"
+            "  py ACS_Inspector_Decompiler.py --mode correlate --profile qz A.o B.o\n"
+            "  py ACS_Inspector_Decompiler.py --mode update-db\n"
+            "  py ACS_Inspector_Decompiler.py --mode update-db --source-dir ZIP_FOLDER\n"
+            "  py ACS_Inspector_Decompiler.py --mode update-db --online\n"
+            "Подробная справка по профилю Q-Zandronum: py ACS_Inspector_Decompiler.py --help-qz",
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("file", nargs="*", help=tr("compiled ACS .o file(s), or directories for --mode correlate", "скомпилированные ACS-файлы .o или каталоги для режима --mode correlate"))
     parser.add_argument(
         "--mode",
         type=lambda value: "acs" if value == "pseudo" else value,
-        choices=("acs", "disasm", "meta", "vars", "warnings", "accdb", "cfg", "gdcc-db-audit"),
+        choices=("acs", "all", "disasm", "meta", "vars", "warnings", "accdb", "cfg", "gdcc-db-audit", "correlate", "update-db"),
         default="disasm",
-        help="Output mode: ACS source, disassembly, metadata, variables, warnings, ACC database, CFG, or GDCC JSON dependency audit",
+        help=tr("Output mode: ACS source (pseudo is a legacy alias), all single-object reports, disassembly, metadata, variables, warnings, ACC database, control-flow report, GDCC dependency audit, multi-object correlation, or database update", "Режим вывода: ACS (pseudo — старый псевдоним), все отчёты по одному объектнику, дизассемблирование, метаданные, переменные, предупреждения, база ACC, отчёт о потоке управления, аудит GDCC, межобъектная корреляция или обновление баз"),
     )
-    parser.add_argument("--acc-dir", help="ACC repository root, include, or source directory containing zspecial.acs, zdefs.acs, zwvars.acs, and symbol.c")
-    parser.add_argument("--export-acc-db", help="Export the parsed ACC database as JSON")
-    parser.add_argument("-o", "--output", help="Output text file (CLI mode)")
-    parser.add_argument("--self-test", action="store_true", help="Run synthetic parser tests")
-    parser.add_argument("--symbols", help="Explicit user-provided JSON name map; project source files are never searched automatically")
-    parser.add_argument("--library-name", help="Library name for an object containing the ALIB marker")
-    parser.add_argument("--export-symbols", help="Export automatically suggested names and confidence levels as JSON")
-    parser.add_argument("--no-infer-names", action="store_true", help="Disable automatic renaming of local and argument variables")
-    parser.add_argument("--language", choices=("ru", "en"), default="en", help="Language for the interface and generated reports (en or ru; default: en)")
-    parser.add_argument("--export-cfg-json", help="Export the complete object CFG and branch merge points as JSON")
-    parser.add_argument("--export-cfg-dot", help="Export the selected region CFG in Graphviz DOT format")
-    parser.add_argument("--cfg-region", help="Script/function name for --export-cfg-dot, for example ExampleRegion")
-    parser.add_argument("--export-numeric-json", help="Export typed numeric-constant provenance and diagnostics as JSON")
+    parser.add_argument(
+        "--profile", choices=("standard", "qz"), default="standard",
+        help=tr("ACC database profile for all ACS object analysis/report modes: standard (UZDoom/Zandronum, default) or qz (isolated Q-Zandronum database)", "Профиль ACC для всех режимов анализа ACS: standard (UZDoom/Zandronum, по умолчанию) или qz (отдельная база Q-Zandronum)"),
+    )
+    parser.add_argument("--acc-dir", help=tr("ACC repository root, include, or source directory containing zspecial.acs, zdefs.acs, zwvars.acs, and symbol.c", "Корень репозитория ACC или каталог include/source с zspecial.acs, zdefs.acs, zwvars.acs и symbol.c"))
+    parser.add_argument(
+        "--source-dir", "--sources-dir", dest="source_dir",
+        help=tr("Offline update: directory containing acc-master.zip, zandronum-master.zip, Q-Zandronum-master.zip, and GDCC-master.zip", "Локальное обновление: каталог с acc-master.zip, zandronum-master.zip, Q-Zandronum-master.zip и GDCC-master.zip"),
+    )
+    parser.add_argument("--uzdoom-acc-source-dir", "--uzdoom-source-dir", "--acc-source-dir", dest="uzdoom_acc_source_dir", help=tr("Offline update: path to acc-master.zip or the directory containing it", "Локальное обновление: путь к acc-master.zip или каталогу, в котором он находится"))
+    parser.add_argument("--zandronum-source-dir", help=tr("Offline update: path to zandronum-master.zip or the directory containing it", "Локальное обновление: путь к zandronum-master.zip или каталогу, в котором он находится"))
+    parser.add_argument("--qz-source-dir", "--qzandronum-source-dir", dest="qz_source_dir", help=tr("Offline update: path to Q-Zandronum-master.zip or the directory containing it", "Локальное обновление: путь к Q-Zandronum-master.zip или каталогу, в котором он находится"))
+    parser.add_argument("--gdcc-source-dir", help=tr("Offline update: path to GDCC-master.zip or the directory containing it", "Локальное обновление: путь к GDCC-master.zip или каталогу, в котором он находится"))
+    parser.add_argument(
+        "--online", action="store_true",
+        help=tr("Explicitly force an update from official repositories, even when local ZIP sources were previously selected", "Принудительно обновить базы из официальных репозиториев, даже если ранее были выбраны локальные ZIP-источники"),
+    )
+    parser.add_argument("--export-acc-db", help=tr("Export the parsed ACC database as JSON", "Экспортировать выбранную базу ACC в формате JSON"))
+    parser.add_argument("-o", "--output", help=tr("Output text file (single-object CLI mode)", "Файл для сохранения текстового результата (режим одного объектника)"))
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help=tr("Output directory for --mode correlate or --mode all; defaults to ACS_MultiObject_Correlation or <input>_ACS_Data respectively", "Каталог результатов для --mode correlate или --mode all; по умолчанию ACS_MultiObject_Correlation или <имя_входного_файла>_ACS_Data соответственно"),
+    )
+    parser.add_argument(
+        "--help-qz", action="store_true",
+        help=tr("Show dedicated help for the isolated Q-Zandronum CLI profile", "Показать отдельную справку по профилю Q-Zandronum в CLI"),
+    )
+    parser.add_argument("--self-test", action="store_true", help=tr("Run synthetic parser tests", "Запустить синтетические тесты парсера"))
+    parser.add_argument("--symbols", help=tr("Explicit user-provided JSON name map; project source files are never searched automatically", "Явно указанная пользователем JSON-карта имён; исходники проекта автоматически не ищутся"))
+    parser.add_argument("--library-name", help=tr("Library name for an object containing the ALIB marker", "Имя библиотеки для объектника с маркером ALIB"))
+    parser.add_argument("--export-symbols", help=tr("Export automatically suggested names and confidence levels as JSON", "Экспортировать автоматически предложенные имена и уровни уверенности в JSON"))
+    parser.add_argument("--no-infer-names", action="store_true", help=tr("Disable automatic renaming of local and argument variables", "Отключить автоматическое переименование локальных переменных и аргументов"))
+    parser.add_argument(
+        "--language", choices=("ru", "en"), default=None,
+        help=tr("Language for CLI output and generated reports (ru/en; automatic: Russian on Russian-language Windows, English elsewhere)", "Язык сообщений CLI и отчётов (ru/en; автоматически: русский на русскоязычной Windows, английский во всех остальных случаях)"),
+    )
+    parser.add_argument("--export-cfg-json", help=tr("Export the complete object CFG and branch merge points as JSON", "Экспортировать полный CFG объектника и точки объединения ветвей в JSON"))
+    parser.add_argument("--export-cfg-dot", help=tr("Export the selected region CFG in Graphviz DOT format", "Экспортировать CFG выбранной области в формате Graphviz DOT"))
+    parser.add_argument("--cfg-region", help=tr("Script/function name for --export-cfg-dot, for example ExampleRegion", "Имя скрипта или функции для --export-cfg-dot, например ExampleRegion"))
+    parser.add_argument("--export-numeric-json", help=tr("Export typed numeric-constant provenance and diagnostics as JSON", "Экспортировать происхождение числовых констант и диагностику типов в JSON"))
     parser.add_argument(
         "--export-fixed-candidates-json",
-        help="Export the inventory of possible 16.16 Fixed literals",
+        help=tr("Export the inventory of possible 16.16 Fixed literals", "Экспортировать список возможных 16.16 Fixed-литералов"),
     )
     parser.add_argument(
         "--export-fixed-assessment-json",
-        help="Export a diagnostic assessment of Fixed candidates linked to the existing numeric semantics",
+        help=tr("Export a diagnostic assessment of Fixed candidates linked to the existing numeric semantics", "Экспортировать диагностическую оценку Fixed-кандидатов с учётом уже установленной числовой семантики"),
     )
     args = parser.parse_args()
+    input_values = list(args.file or [])
+    cli_invocation = bool(
+        args.help_qz or input_values or args.mode != "disasm" or args.self_test
+        or args.acc_dir or args.profile != "standard" or args.output or args.export_acc_db
+        or args.export_symbols or args.export_cfg_json or args.export_cfg_dot
+        or args.export_numeric_json or args.export_fixed_candidates_json
+        or args.export_fixed_assessment_json
+    )
+    if args.language is None:
+        # Keep the no-argument GUI launch's historical English default.
+        # Automatic OS-language detection is specifically for CLI invocations.
+        args.language = _detect_cli_default_language() if cli_invocation else "en"
+    global _CLI_OUTPUT_LANGUAGE
+    _CLI_OUTPUT_LANGUAGE = args.language
+    if args.help_qz:
+        print(_format_qz_cli_help(args.language))
+        raise SystemExit(0)
+    if args.profile == "qz" and args.mode in {"update-db", "gdcc-db-audit"}:
+        parser.error(
+            f"--profile qz does not apply to --mode {args.mode}; "
+            "database update refreshes all profiles, while GDCC audit uses GDCC_Database."
+        )
+    if args.profile == "qz" and args.acc_dir:
+        parser.error(
+            "--acc-dir cannot be combined with --profile qz. "
+            "The qz profile is loaded exclusively from the installed "
+            "ACC_Database/Q_Zandr_Database cache."
+        )
+    local_source_arguments = any((
+        args.source_dir, args.uzdoom_acc_source_dir, args.zandronum_source_dir,
+        args.qz_source_dir, args.gdcc_source_dir,
+    ))
+    if args.mode == "update-db":
+        if args.output_dir is not None:
+            parser.error("--output-dir cannot be combined with --mode update-db")
+        if input_values:
+            parser.error("--mode update-db does not accept .o files or input directories")
+        if args.self_test:
+            parser.error("--self-test cannot be combined with --mode update-db")
+        if args.output or args.export_acc_db or args.export_symbols or args.export_cfg_json or args.export_cfg_dot or args.export_numeric_json or args.export_fixed_candidates_json or args.export_fixed_assessment_json:
+            parser.error("Object/database export options cannot be combined with --mode update-db")
+        if args.online and local_source_arguments:
+            parser.error("--online cannot be combined with local source archive options")
+        if args.online:
+            _save_online_database_source_selection()
+            raise SystemExit(_run_cli_database_update(None, args.language))
+        local_roots = _resolve_cli_local_source_directories(args, parser)
+        if local_roots is None:
+            try:
+                saved_archives = _load_saved_local_database_source_archives()
+                if saved_archives is not None:
+                    local_roots = _prepare_local_source_archives(saved_archives, parser=parser)
+                    print("[update-db] Reusing previously selected local ZIP sources; no internet access.", flush=True)
+            except ParseError as exc:
+                parser.error(localize_runtime_error_text(exc, args.language))
+        try:
+            update_status = _run_cli_database_update(local_roots, args.language)
+        finally:
+            if local_roots is not None:
+                _cleanup_cli_local_source_archives()
+        raise SystemExit(update_status)
+    if local_source_arguments or args.online:
+        parser.error("Local source directory options and --online are only available with --mode update-db")
+    if args.mode == "correlate":
+        try:
+            correlation_inputs = _expand_multi_object_cli_inputs(input_values)
+        except (OSError, ValueError) as input_error:
+            parser.error(localize_runtime_error_text(input_error, args.language))
+        if len(correlation_inputs) < 2:
+            parser.error("--mode correlate requires at least two .o files (or a directory containing at least two .o files)")
+        args.file = None
+        args.output_dir = args.output_dir or "ACS_MultiObject_Correlation"
+    else:
+        if len(input_values) > 1:
+            parser.error("Only one .o file is accepted outside --mode correlate")
+        args.file = input_values[0] if input_values else None
+        correlation_inputs = []
+        if args.mode == "all":
+            if not args.file:
+                parser.error("--mode all requires one input .o file")
+            if args.output:
+                parser.error("--mode all writes multiple files; use --output-dir instead of -o/--output")
+            if args.output_dir is None:
+                args.output_dir = f"{Path(args.file).stem}_ACS_Data"
+        elif args.output_dir is not None:
+            parser.error("--output-dir is only available with --mode correlate or --mode all")
 
     if args.mode == "cfg" and not args.file:
         parser.error("--mode cfg requires an input .o file")
@@ -98555,6 +100696,12 @@ def main() -> None:
         parser.error("--export-fixed-candidates-json requires an input .o file")
     if args.export_fixed_assessment_json and not args.file:
         parser.error("--export-fixed-assessment-json requires an input .o file")
+    if args.mode == "correlate" and any((
+        args.export_symbols, args.export_cfg_json, args.export_cfg_dot,
+        args.export_numeric_json, args.export_fixed_candidates_json,
+        args.export_fixed_assessment_json, args.export_acc_db, args.output,
+    )):
+        parser.error("Single-object export options (-o, --export-*) cannot be combined with --mode correlate; use --output-dir")
     if args.export_cfg_dot and not args.cfg_region:
         parser.error("--export-cfg-dot requires --cfg-region")
     if args.cfg_region and not args.export_cfg_dot:
@@ -98606,7 +100753,23 @@ def main() -> None:
         print("Self-test passed")
         if not args.file and not args.acc_dir:
             return
-    if args.acc_dir:
+    if args.profile == "qz":
+        # Q-Zandronum is a fully isolated ACC profile. Never fall back to the
+        # standard UZDoom/Zandronum cache when the QZ database is missing or
+        # invalid; every object in this CLI invocation must use the same QZ DB.
+        database = load_qz_acc_database()
+        if database is None or getattr(database, "profile_id", "standard") != "qz":
+            parser.error(
+                "Q-Zandronum ACC database is not installed or could not be loaded. "
+                "Update it first with `py ACS_Inspector_Decompiler.py --mode update-db` "
+                "(or import/update the Q-Zandronum profile in the GUI). "
+                "The standard UZDoom/Zandronum database will not be used as a fallback."
+            )
+        print(
+            f"[profile] Q-Zandronum ACC Database: {qz_acc_cache_directory()}",
+            file=sys.stderr, flush=True,
+        )
+    elif args.acc_dir:
         database = ACCDatabase.from_directory(args.acc_dir)
     else:
         database = ACCDatabase.default()
@@ -98632,6 +100795,53 @@ def main() -> None:
             Path(args.output).write_text(result, encoding="utf-8")
         else:
             print(result)
+        return
+    if args.mode == "correlate":
+        manual_symbol_map: Dict[str, object] = {}
+        if args.symbols:
+            manual_symbol_map = json.loads(Path(args.symbols).read_text(encoding="utf-8"))
+            if not isinstance(manual_symbol_map, dict):
+                parser.error("--symbols JSON root must be an object")
+        try:
+            correlation_result = run_multi_object_correlation_cli(
+                correlation_inputs, database, args.language, manual_symbol_map,
+                not args.no_infer_names, args.output_dir,
+            )
+        except Exception as correlation_error:
+            print(
+                f"Multi-object correlation failed: {type(correlation_error).__name__}: "
+                f"{localize_runtime_error_text(correlation_error, args.language)}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        summary = correlation_result["summary"]
+        totals = summary["summary"]
+        print(f"Multi-object correlation completed: {summary['indexed_object_count']} objects")
+        print(f"Correlation rounds: {summary['correlation_rounds']}")
+        print(f"Resolved LOAD modules: {totals['resolved_load_modules']}")
+        print(f"Resolved function links: {totals['resolved_function_links']}")
+        print(f"Resolved MAP variable links: {totals['resolved_map_variable_links']}")
+        print(f"Resolved MAP array links: {totals['resolved_map_array_links']}")
+        print(f"Confirmed cross-object bindings: {totals['confirmed_cross_object_bindings']}")
+        print(f"Function ABI mismatches: {totals['function_abi_mismatches']}")
+        print(f"Missing dependencies: {totals['missing_dependencies']}")
+        print(f"Correlation candidates: {totals['correlation_candidates']}")
+        print(f"Rejected candidates: {totals['rejected_candidates']}")
+        print(f"Variable identity links: {totals['variable_identity_links']}")
+        print(f"Variable identities with resolved names: {totals['resolved_variable_names']}")
+        print(f"Cross-object variable evidence items: {totals['cross_object_variable_evidence']}")
+        if summary.get("indexing_errors"):
+            print(f"Indexing errors: {len(summary['indexing_errors'])}", file=sys.stderr)
+        if summary.get("render_errors"):
+            print(f"Render errors: {len(summary['render_errors'])}", file=sys.stderr)
+        print(f"Output directory: {correlation_result['output_directory']}")
+        print(f"Merged index report: {correlation_result['merged_report']}")
+        print(f"Correlation summary: {correlation_result['summary_json']}")
+        print(f"Candidate table: {correlation_result['candidate_table']}")
+        print("\nКандидаты корреляции:" if args.language == "ru" else "\nCorrelation candidates:")
+        print(correlation_result["candidate_table_text"], end="")
+        if summary.get("indexing_errors") or summary.get("render_errors"):
+            raise SystemExit(2)
         return
     if args.file:
         if Path(args.file).suffix.casefold() != ".o":
@@ -98713,6 +100923,26 @@ def main() -> None:
                 encoding="utf-8",
             )
 
+        if args.mode == "all":
+            try:
+                output_directory, written_files = write_cli_all_data(
+                    parsed, database, args.file, args.output_dir, args.language
+                )
+            except OSError as export_error:
+                parser.error(
+                    f"Could not write complete ACS data set: "
+                    f"{localize_runtime_error_text(export_error, args.language)}"
+                )
+            if args.language == "ru":
+                print(f"Все данные ACS сохранены в: {output_directory}")
+                print(f"Создано файлов: {len(written_files)}")
+            else:
+                print(f"All ACS data saved to: {output_directory}")
+                print(f"Files written: {len(written_files)}")
+            for filename in written_files:
+                print(f"  {filename}")
+            return
+
         result = {
             "acs": get_pseudo_output,
             "disasm": parsed.disassembly_text,
@@ -98734,12 +100964,22 @@ def main() -> None:
         else:
             print(result)
         return
+    if not TKINTER_AVAILABLE:
+        parser.error(
+            "the graphical interface requires Tkinter, but it could not be imported "
+            f"({TKINTER_IMPORT_ERROR}). Command-line modes do not require Tkinter; "
+            "run with an input .o file and --mode (for example: "
+            "ACS_Inspector_Decompiler.py object.o --mode acs)."
+        )
     DecompilerApp(database, language=args.language).mainloop()
 
+
+_CLI_OUTPUT_LANGUAGE = "en"
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        error_text = localize_runtime_error_text(exc, _CLI_OUTPUT_LANGUAGE)
+        print(f"ERROR: {error_text}", file=sys.stderr)
         raise
