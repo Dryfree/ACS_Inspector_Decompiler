@@ -2,6 +2,15 @@
 
 A Python-based decompiler for compiled ACS object files (.o).
 
+## Features
+
+- Decompilation of compiled ACS object files (`.o`) into readable pseudo-ACS source.
+- Native P-code disassembly and analysis.
+- Control-flow and program-structure reconstruction.
+- Variable name inference and data type analysis.
+- Multi-object analysis and cross-object correlation.
+- Graphical user interface (GUI) and command-line interface (CLI).
+
 ## Download
 
 [Win x64](https://github.com/Dryfree/ACS_Inspector_Decompiler/releases/latest)
@@ -27,6 +36,8 @@ The library databases are built from the following compiler and engine repositor
 
 - [English Documentation](README_EN.md)
 - [Документация на русском языке](README_RU.md)
+
+<img width="1920" height="1038" alt="Screenshot45 2019-05-22 at 16 51 50" src="https://github.com/user-attachments/assets/91a983a8-dc86-45dd-84e3-54e82eca18b3" />
 
 ## License
 
