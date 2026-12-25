@@ -37,7 +37,7 @@ The library databases are built from the following compiler and engine repositor
 - [English Documentation](README_EN.md)
 - [Документация на русском языке](README_RU.md)
 
-<img width="1920" height="1038" alt="Screenshot45 2019-05-22 at 16 51 50" src="https://github.com/user-attachments/assets/91a983a8-dc86-45dd-84e3-54e82eca18b3" />
+<img width="1920" height="1039" alt="Screenshot45 2019-05-22 at 16 51 50" src="https://github.com/user-attachments/assets/4b410d68-a764-45c1-a38f-012a95ff1f18" />
 
 ## License
 
